@@ -3,15 +3,14 @@ package com.akylas.enforcedoze;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.os.Bundle;
-import androidx.appcompat.app.AppCompatActivity;
-import androidx.appcompat.widget.Toolbar;
-
 import android.view.MenuItem;
-import android.view.View;
-import android.widget.AdapterView;
 import android.widget.ListView;
 import android.widget.TextView;
 import android.widget.Toast;
+
+import androidx.annotation.NonNull;
+import androidx.appcompat.app.AppCompatActivity;
+import androidx.appcompat.widget.Toolbar;
 
 import java.util.ArrayList;
 
@@ -28,9 +27,11 @@ public class TaskerBroadcastsActivity extends AppCompatActivity {
 
         Toolbar toolbar = findViewById(R.id.toolbar);
         setSupportActionBar(toolbar);
-        getSupportActionBar().setDisplayHomeAsUpEnabled(true);
+        if (getSupportActionBar() != null) {
+            getSupportActionBar().setDisplayHomeAsUpEnabled(true);
+        }
 
-        listView = (ListView) findViewById(R.id.listViewBroadcasts);
+        listView = findViewById(R.id.listViewBroadcasts);
         items = new ArrayList<>();
         items.add(new TaskerBroadcastsItem("com.akylas.enforcedoze.ENABLE_FORCEDOZE",
                 "Broadcast values required: None"));
@@ -52,11 +53,12 @@ public class TaskerBroadcastsActivity extends AppCompatActivity {
         taskerBroadcastsAdapter = new TaskerBroadcastsAdapter(this, items);
         listView.setAdapter(taskerBroadcastsAdapter);
 
-        listView.setOnItemClickListener(new AdapterView.OnItemClickListener() {
-            @Override
-            public void onItemClick(AdapterView<?> adapterView, View view, int i, long l) {
-                ClipboardManager clipboard = (ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
-                ClipData broadcastData = ClipData.newPlainText("fd_broadcast", ((TextView)view.findViewById(R.id.broadcastName)).getText());
+        listView.setOnItemClickListener((adapterView, view, i, l) -> {
+            ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            if (clipboard != null) {
+                ClipData broadcastData = ClipData.newPlainText(
+                        "fd_broadcast",
+                        ((TextView) view.findViewById(R.id.broadcastName)).getText());
                 clipboard.setPrimaryClip(broadcastData);
                 Toast.makeText(getApplicationContext(), "Copied broadcast!", Toast.LENGTH_SHORT).show();
             }
@@ -64,12 +66,10 @@ public class TaskerBroadcastsActivity extends AppCompatActivity {
     }
 
     @Override
-    public boolean onOptionsItemSelected(MenuItem item) {
-        int id = item.getItemId();
-        switch (id) {
-            case android.R.id.home:
-                onBackPressed();
-                return true;
+    public boolean onOptionsItemSelected(@NonNull MenuItem item) {
+        if (item.getItemId() == android.R.id.home) {
+            getOnBackPressedDispatcher().onBackPressed();
+            return true;
         }
         return super.onOptionsItemSelected(item);
     }

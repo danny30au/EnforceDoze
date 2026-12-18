@@ -224,7 +224,7 @@
     <string name="sponsor_settings_title">Support the project</string>
     <string name="sponsor_settings_summary">EnforceDoze is free &amp; open-source — consider sponsoring</string>
 
-    <string name="licenses_text">Material Dialogs\nhttps://github.com/afollestad/material-dialogs\nAidan Michael Follestad — MIT License\n\nlibsuperuser\nhttps://github.com/Chainfire/libsuperuser\nChainfire — Apache License 2.0\n\nNanotasks\nhttps://github.com/fabiendevos/nanotasks\nFabien Devos — Apache License 2.0\n\nProcessPhoenix\nhttps://github.com/JakeWharton/ProcessPhoenix\nJake Wharton — Apache License 2.0\n\nSimpleCustomTabs\nhttps://github.com/eliseomartelli/SimpleCustomTabs\nEliseo Martelli — MIT License</string>
+    <string name="licenses_text">libsu\nhttps://github.com/topjohnwu/libsu\ntopjohnwu — Apache License 2.0\n\nShizuku\nhttps://github.com/RikkaApps/Shizuku-API\nRikkaApps — MIT License\n\nProcessPhoenix\nhttps://github.com/JakeWharton/ProcessPhoenix\nJake Wharton — Apache License 2.0\n\nMaterial Components &amp; AndroidX\nhttps://github.com/material-components/material-components-android\nGoogle — Apache License 2.0</string>
 
     <!-- Main screen buttons -->
     <string name="btn_settings">Settings</string>

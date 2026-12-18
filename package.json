@@ -1,0 +1,17 @@
+{
+  "name": "enforcedoze",
+  "version": "1.10.4",
+  "private": true,
+  "type": "module",
+  "description": "EnforceDoze – Maximum Battery Savings for Android",
+  "scripts": {
+    "dev": "node server.js",
+    "start": "node server.js",
+    "build": "node --check server.js",
+    "lint": "node --check server.js",
+    "test": "node --test server.test.js"
+  },
+  "dependencies": {
+    "express": "^5.3.0"
+  }
+}

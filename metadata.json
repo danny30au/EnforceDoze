@@ -1,0 +1,5 @@
+{
+  "name": "EnforceDoze",
+  "description": "EnforceDoze – Force Android Doze mode immediately after screen off for maximum battery savings. Free, open-source, no ads.",
+  "requestFramePermissions": []
+}

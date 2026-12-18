@@ -5,6 +5,7 @@ import android.view.MenuItem;
 import android.view.View;
 import android.widget.TextView;
 
+import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.appcompat.widget.Toolbar;
 
@@ -17,11 +18,11 @@ public class AboutAppActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_about_app);
 
-        CustomTabs.with(getApplicationContext()).warm();
-
         Toolbar toolbar = findViewById(R.id.toolbar);
         setSupportActionBar(toolbar);
-        getSupportActionBar().setDisplayHomeAsUpEnabled(true);
+        if (getSupportActionBar() != null) {
+            getSupportActionBar().setDisplayHomeAsUpEnabled(true);
+        }
 
         TextView textVersion = findViewById(R.id.textVersion);
         String versionName = BuildConfig.VERSION_NAME;
@@ -30,20 +31,20 @@ public class AboutAppActivity extends AppCompatActivity {
     }
 
     @Override
-    public boolean onOptionsItemSelected(MenuItem item) {
+    public boolean onOptionsItemSelected(@NonNull MenuItem item) {
         if (item.getItemId() == android.R.id.home) {
-            onBackPressed();
+            getOnBackPressedDispatcher().onBackPressed();
             return true;
         }
         return super.onOptionsItemSelected(item);
     }
 
     public void showLicences(View v) {
-        MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(this);
-        builder.setTitle(getString(R.string.licenses));
-        builder.setMessage(getString(R.string.licenses_text));
-        builder.setPositiveButton(getString(R.string.okay_button_text), (dialog, i) -> dialog.dismiss());
-        builder.show();
+        new MaterialAlertDialogBuilder(this)
+                .setTitle(getString(R.string.licenses))
+                .setMessage(getString(R.string.licenses_text))
+                .setPositiveButton(getString(R.string.okay_button_text), (dialog, i) -> dialog.dismiss())
+                .show();
     }
 
     public void openSourceCode(View v) {
@@ -60,7 +61,6 @@ public class AboutAppActivity extends AppCompatActivity {
 
     public void showTranslationCreditsDialog(View v) {
         Utils.openUrl(this, "https://hosted.weblate.org/engage/enforcedoze");
-
     }
 
     public void showPrivacyPolicy(View v) {

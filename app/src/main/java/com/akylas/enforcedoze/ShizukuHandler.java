@@ -18,16 +18,15 @@ import rikka.shizuku.ShizukuRemoteProcess;
 public class ShizukuHandler {
     private static final String TAG = "ShizukuHandler";
     private static ShizukuHandler instance;
-    private Context context;
     private boolean isShizukuAvailable = false;
     private OnAvailibilityChange onAvailibilityChangeListener;
+    private Method shizukuNewProcessMethod = null;
 
     interface OnAvailibilityChange {
-        public void onChange(Boolean value);
+        void onChange(Boolean value);
     }
 
-
-    private final Shizuku.OnRequestPermissionResultListener REQUEST_PERMISSION_RESULT_LISTENER =
+    private final Shizuku.OnRequestPermissionResultListener requestPermissionResultListener =
             (requestCode, grantResult) -> {
                 boolean granted = grantResult == PackageManager.PERMISSION_GRANTED;
                 Log.i(TAG, "Shizuku permission result: " + granted);
@@ -38,7 +37,6 @@ public class ShizukuHandler {
             };
 
     private ShizukuHandler(Context context) {
-        this.context = context.getApplicationContext();
         checkShizukuAvailability();
     }
 
@@ -58,13 +56,10 @@ public class ShizukuHandler {
             isShizukuAvailable = Shizuku.pingBinder();
             if (isShizukuAvailable) {
                 if (Shizuku.isPreV11()) {
-                    // Pre-v11 is not supported
                     isShizukuAvailable = false;
                     Log.w(TAG, "Shizuku pre-v11 is not supported");
-                } else {
-                    if (checkShizukuPermission() != PackageManager.PERMISSION_GRANTED) {
-                        isShizukuAvailable = false;
-                    }
+                } else if (checkShizukuPermission() != PackageManager.PERMISSION_GRANTED) {
+                    isShizukuAvailable = false;
                 }
             }
         } catch (Exception e) {
@@ -89,35 +84,23 @@ public class ShizukuHandler {
             Log.w(TAG, "Shizuku pre-v11 does not support runtime permission");
             return;
         }
-        
+
         if (checkShizukuPermission() != PackageManager.PERMISSION_GRANTED) {
-            Shizuku.addRequestPermissionResultListener(REQUEST_PERMISSION_RESULT_LISTENER);
+            Shizuku.addRequestPermissionResultListener(requestPermissionResultListener);
             Shizuku.requestPermission(0);
         }
     }
 
     public void removePermissionResultListener() {
-        Shizuku.removeRequestPermissionResultListener(REQUEST_PERMISSION_RESULT_LISTENER);
+        Shizuku.removeRequestPermissionResultListener(requestPermissionResultListener);
     }
 
-    /**
-     * Execute a shell command using Shizuku
-     * @param command The command to execute
-     * @param callback Callback to receive the output
-     */
     public void executeCommand(@NonNull String command, @NonNull OnCommandResultListener callback) {
         executeCommand(command, callback, false);
     }
 
-    Method shizukuNewProcessMethod = null;
-    /**
-     * Execute a shell command using Shizuku
-     * @param command The command to execute
-     * @param callback Callback to receive the output
-     * @param printOutput Whether to print the output to logs
-     */
     public void executeCommand(@NonNull String command, @NonNull OnCommandResultListener callback, boolean printOutput) {
-        new Thread(() -> {
+        AppExecutors.execute(() -> {
             List<String> stdout = new ArrayList<>();
             List<String> stderr = new ArrayList<>();
             int exitCode = -1;
@@ -136,52 +119,45 @@ public class ShizukuHandler {
                 }
                 if (shizukuNewProcessMethod == null) {
                     Class<?> clazz = Class.forName("rikka.shizuku.Shizuku");
-                    shizukuNewProcessMethod = clazz.getDeclaredMethod("newProcess", String[].class,String[].class, String.class);
+                    shizukuNewProcessMethod = clazz.getDeclaredMethod("newProcess", String[].class, String[].class, String.class);
                     shizukuNewProcessMethod.setAccessible(true);
                 }
-                String[] cmd = new String[] { "sh", "-c", command };
-                Object[] invokeArgs = new Object[] { cmd, null, null };
+                String[] cmd = new String[]{"sh", "-c", command};
+                Object[] invokeArgs = new Object[]{cmd, null, null};
 
                 ShizukuRemoteProcess process = (ShizukuRemoteProcess) shizukuNewProcessMethod.invoke(null, invokeArgs);
-//                ShizukuRemoteProcess process = Shizuku.newProcess(new String[]{"sh", "-c", command}, null, null);
-
-                // Read stdout
-                try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
-                    String line;
-                    while ((line = reader.readLine()) != null) {
-                        stdout.add(line);
-                        if (printOutput) {
-                            Log.i(TAG, line);
+                if (process != null) {
+                    try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
+                        String line;
+                        while ((line = reader.readLine()) != null) {
+                            stdout.add(line);
+                            if (printOutput) {
+                                Log.i(TAG, line);
+                            }
                         }
                     }
-                }
 
-                // Read stderr
-                try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getErrorStream()))) {
-                    String line;
-                    while ((line = reader.readLine()) != null) {
-                        stderr.add(line);
-                        if (printOutput) {
-                            Log.e(TAG, line);
+                    try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getErrorStream()))) {
+                        String line;
+                        while ((line = reader.readLine()) != null) {
+                            stderr.add(line);
+                            if (printOutput) {
+                                Log.e(TAG, line);
+                            }
                         }
                     }
+
+                    exitCode = process.waitFor();
+                    process.destroy();
                 }
-
-                exitCode = process.waitFor();
-                process.destroy();
-
             } catch (Exception e) {
-                Log.e(TAG, "Error executing command: " + e.getMessage());
-                e.printStackTrace();
+                Log.e(TAG, "Error executing command: " + e.getMessage(), e);
             }
 
             callback.onCommandResult(0, exitCode, stdout, stderr);
-        }).start();
+        });
     }
 
-    /**
-     * Callback interface for command execution results
-     */
     public interface OnCommandResultListener {
         void onCommandResult(int commandCode, int exitCode, List<String> stdout, List<String> stderr);
     }

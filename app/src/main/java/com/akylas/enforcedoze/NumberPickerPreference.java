@@ -1,53 +1,50 @@
 package com.akylas.enforcedoze;
 
-import android.annotation.TargetApi;
-import android.app.AlertDialog;
 import android.content.Context;
 import android.content.DialogInterface;
-import android.os.Build;
 import android.os.Parcel;
 import android.os.Parcelable;
 import android.util.AttributeSet;
-import android.util.Log;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.widget.Button;
 import android.widget.NumberPicker;
 
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.appcompat.app.AlertDialog;
 import androidx.preference.Preference;
 
-import com.afollestad.materialdialogs.MaterialDialog;
-
-/* Created by Faiz Visram on 2014-03-11 */
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
 public class NumberPickerPreference extends Preference implements
         Preference.OnPreferenceClickListener, DialogInterface.OnClickListener, View.OnClickListener {
-    private final boolean DEFAULT_BIND_SUMMARY = true;
-    private final int DEFAULT_MAX = 10;
-    private final int DEFAULT_MIN = 0;
-    private final int DEFAULT_STEP = 1;
+    private static final boolean DEFAULT_BIND_SUMMARY = true;
+    private static final int DEFAULT_MAX = 10;
+    private static final int DEFAULT_MIN = 0;
+    private static final int DEFAULT_STEP = 1;
 
-    MaterialDialog mDialog;
-    NumberPicker mPicker;
-    String mTitle;
-    boolean mBindSummary = DEFAULT_BIND_SUMMARY;
-    int mMax = DEFAULT_MAX;
-    int mMin = DEFAULT_MIN;
-    int mStep = DEFAULT_STEP;
-    int mCurrentValue = mMin;
-    String[] mValues;
+    private AlertDialog mDialog;
+    private NumberPicker mPicker;
+    private String mTitle;
+    private boolean mBindSummary = DEFAULT_BIND_SUMMARY;
+    private int mMax = DEFAULT_MAX;
+    private int mMin = DEFAULT_MIN;
+    private int mStep = DEFAULT_STEP;
+    private int mCurrentValue = mMin;
+    private String[] mValues;
 
-    public NumberPickerPreference(Context context) {
+    public NumberPickerPreference(@NonNull Context context) {
         super(context);
         init(context, null);
     }
 
-    public NumberPickerPreference(Context context, AttributeSet attrs) {
+    public NumberPickerPreference(@NonNull Context context, @Nullable AttributeSet attrs) {
         super(context, attrs);
         init(context, attrs);
     }
 
-    public NumberPickerPreference(Context context, AttributeSet attrs, int defStyle) {
+    public NumberPickerPreference(@NonNull Context context, @Nullable AttributeSet attrs, int defStyle) {
         super(context, attrs, defStyle);
         init(context, attrs);
     }
@@ -76,72 +73,57 @@ public class NumberPickerPreference extends Preference implements
         if (mStep <= 0) {
             throw new AssertionError("step value must be > 0");
         }
-
     }
 
     @Override
-    protected void onSetInitialValue(boolean restorePersistedValue, Object defaultValue) {
-        if (restorePersistedValue) {
-            // Restore existing state
-            mCurrentValue = this.getPersistedInt(mMin);
-        } else {
-            // Set default state from the XML attribute
-            mCurrentValue = (Integer) defaultValue;
-            persistInt(mCurrentValue);
-        }
-        Log.e("NumberPickerPreference", "mCurrentValue: " + mCurrentValue);
+    protected void onSetInitialValue(@Nullable Object defaultValue) {
+        int fallback = defaultValue instanceof Integer ? (Integer) defaultValue : mMin;
+        mCurrentValue = getPersistedInt(fallback);
         if (mBindSummary) {
             setSummary(Integer.toString(mCurrentValue));
         }
     }
 
+    @Nullable
     @Override
     protected Parcelable onSaveInstanceState() {
         final Parcelable superState = super.onSaveInstanceState();
-        // Check whether this Preference is persistent (continually saved)
         if (isPersistent()) {
-            // No need to save instance state since it's persistent, use superclass state
             return superState;
         }
 
-        // Create instance of custom BaseSavedState
         final SavedState myState = new SavedState(superState);
-        // Set the state's value with the class member that holds current setting value
         myState.value = mCurrentValue;
         return myState;
     }
 
     @Override
-    protected void onRestoreInstanceState(Parcelable state) {
-        // Check whether we saved the state in onSaveInstanceState
+    protected void onRestoreInstanceState(@Nullable Parcelable state) {
         if (state == null || !state.getClass().equals(SavedState.class)) {
-            // Didn't save the state, so call superclass
             super.onRestoreInstanceState(state);
             return;
         }
 
-        // Cast state to custom BaseSavedState and pass to superclass
         SavedState myState = (SavedState) state;
         super.onRestoreInstanceState(myState.getSuperState());
 
-        // Set this Preference's widget to reflect the restored state
-        mPicker.setValue(myState.value);
+        if (mPicker != null) {
+            mPicker.setValue(myState.value);
+        }
         mCurrentValue = myState.value;
     }
 
     @Override
-    public boolean onPreferenceClick(Preference preference) {
+    public boolean onPreferenceClick(@NonNull Preference preference) {
         showDialog();
         return true;
     }
 
     private void showDialog() {
         if (mDialog == null) {
+            View view = LayoutInflater.from(getContext()).inflate(R.layout.view_number_picker_dialog, null);
 
-            View view = ((LayoutInflater) getContext().getSystemService(Context.LAYOUT_INFLATER_SERVICE)).inflate(R.layout.view_number_picker_dialog, null);
-
-            // build NumberPicker
-            mPicker = (NumberPicker) view.findViewById(R.id.number_picker);
+            mPicker = view.findViewById(R.id.number_picker);
             if (mStep > 1) {
                 mValues = new String[(mMax - mMin) / mStep + 1];
                 int selectedIndex = 0;
@@ -151,11 +133,9 @@ public class NumberPickerPreference extends Preference implements
                         selectedIndex = i;
                     }
                     mValues[i] = Integer.toString(value);
-
                 }
                 mPicker.setMinValue(0);
                 mPicker.setMaxValue((mMax - mMin) / mStep);
-
                 mPicker.setDisplayedValues(mValues);
                 mPicker.setValue(selectedIndex);
             } else {
@@ -164,17 +144,14 @@ public class NumberPickerPreference extends Preference implements
                 mPicker.setValue(mCurrentValue);
             }
 
-            // build save button
-            Button saveButton = (Button) view.findViewById(R.id.btn_save);
+            Button saveButton = view.findViewById(R.id.btn_save);
             saveButton.setOnClickListener(this);
 
-            // build dialog
-            mDialog = new MaterialDialog.Builder(getContext())
-                    .title(mTitle)
-                    .customView(view, true)
-                    .cancelable(true)
-                    .build();
-
+            mDialog = new MaterialAlertDialogBuilder(getContext())
+                    .setTitle(mTitle)
+                    .setView(view)
+                    .setCancelable(true)
+                    .create();
             mDialog.setCanceledOnTouchOutside(true);
         }
 
@@ -182,6 +159,7 @@ public class NumberPickerPreference extends Preference implements
     }
 
     private void save(int value) {
+        mCurrentValue = value;
         if (mBindSummary) {
             setSummary(Integer.toString(value));
         }
@@ -193,7 +171,7 @@ public class NumberPickerPreference extends Preference implements
 
     @Override
     public void onClick(DialogInterface dialog, int which) {
-        if (AlertDialog.BUTTON_POSITIVE == which) {
+        if (DialogInterface.BUTTON_POSITIVE == which) {
             save(getValue());
         }
     }
@@ -204,17 +182,17 @@ public class NumberPickerPreference extends Preference implements
         } else {
             return Integer.parseInt(mValues[mPicker.getValue()]);
         }
-
     }
 
     @Override
     public void onClick(View v) {
         save(getValue());
-        mDialog.dismiss();
+        if (mDialog != null) {
+            mDialog.dismiss();
+        }
     }
 
     private static class SavedState extends BaseSavedState {
-        // Member that holds the setting's value
         int value;
 
         public SavedState(Parcelable superState) {
@@ -223,25 +201,23 @@ public class NumberPickerPreference extends Preference implements
 
         public SavedState(Parcel source) {
             super(source);
-            // Get the current preference's value
             value = source.readInt();
         }
 
         @Override
         public void writeToParcel(Parcel dest, int flags) {
             super.writeToParcel(dest, flags);
-            // Write the preference's value
             dest.writeInt(value);
         }
 
-        // Standard creator object using an instance of this class
         public static final Parcelable.Creator<SavedState> CREATOR =
                 new Parcelable.Creator<SavedState>() {
-
+                    @Override
                     public SavedState createFromParcel(Parcel in) {
                         return new SavedState(in);
                     }
 
+                    @Override
                     public SavedState[] newArray(int size) {
                         return new SavedState[size];
                     }

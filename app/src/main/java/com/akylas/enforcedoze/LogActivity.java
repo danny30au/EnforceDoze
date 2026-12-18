@@ -2,39 +2,37 @@ package com.akylas.enforcedoze;
 
 import static com.akylas.enforcedoze.Utils.logToLogcat;
 
-import android.content.Context;
-import android.content.DialogInterface;
 import android.content.Intent;
 import android.net.Uri;
-import android.os.AsyncTask;
 import android.os.Bundle;
-
-import androidx.appcompat.app.AppCompatActivity;
+import android.text.TextUtils;
 import android.util.Log;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.widget.EditText;
+import android.widget.Toast;
 
-import com.afollestad.materialdialogs.MaterialDialog;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.appcompat.app.AlertDialog;
+import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.content.FileProvider;
+
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
-import com.nanotasks.BackgroundWork;
-import com.nanotasks.Completion;
-import com.nanotasks.Tasks;
 
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
-
-import eu.chainfire.libsuperuser.Shell;
 
 public class LogActivity extends AppCompatActivity {
 
-    public static String TAG = "EnforceDoze";
+    public static final String TAG = "EnforceDoze";
     public List<String> log;
     boolean isSuAvailable;
-    MaterialDialog progressDialog = null;
+    AlertDialog progressDialog = null;
 
     private static void log(String message) {
         logToLogcat(TAG, message);
@@ -49,14 +47,17 @@ public class LogActivity extends AppCompatActivity {
             getSupportActionBar().setDisplayHomeAsUpEnabled(true);
         }
 
+        progressDialog = DialogHelper.showProgressDialog(
+                this,
+                getString(R.string.please_wait_text),
+                "Requesting SU access and fetching log");
         grantLogsPermissionAndPrintLog();
-        progressDialog = new MaterialDialog.Builder(this)
-                .title("Please wait")
-                .cancelable(false)
-                .autoDismiss(false)
-                .content("Requesting SU access and fetching log")
-                .progress(true, 0)
-                .show();
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        DialogHelper.dismissSafely(progressDialog);
     }
 
     @Override
@@ -66,147 +67,116 @@ public class LogActivity extends AppCompatActivity {
     }
 
     @Override
-    public boolean onOptionsItemSelected(MenuItem item) {
+    public boolean onOptionsItemSelected(@NonNull MenuItem item) {
         int id = item.getItemId();
         if (id == R.id.action_share_log) {
             saveAndShareLog();
+            return true;
         } else if (id == R.id.action_share_fulllog) {
-            progressDialog = new MaterialDialog.Builder(this)
-                    .title("Please wait")
-                    .content("Requesting SU access and fetching log...")
-                    .progress(true, 0)
-                    .show();
+            DialogHelper.dismissSafely(progressDialog);
+            progressDialog = DialogHelper.showProgressDialog(
+                    this,
+                    getString(R.string.please_wait_text),
+                    "Requesting SU access and fetching log...");
             getFullLogcat();
+            return true;
         } else if (id == android.R.id.home) {
-            onBackPressed();
+            getOnBackPressedDispatcher().onBackPressed();
             return true;
         }
         return super.onOptionsItemSelected(item);
     }
 
     public void getAndPrintLogcat() {
-        Tasks.executeInBackground(LogActivity.this, new BackgroundWork<List<String>>() {
-            @Override
-            public List<String> doInBackground() throws Exception {
-                List<String> output = Shell.SH.run("logcat -d -s \"ForceDozeService\",\"ForceDoze\"");
-                return output;
-            }
-        }, new Completion<List<String>>() {
-            @Override
-            public void onSuccess(Context context, List<String> result) {
-                if (progressDialog != null) {
-                    progressDialog.cancel();
-                }
-                EditText logcatEd = (EditText) findViewById(R.id.editText);
-                if (result != null) {
-                    log = result;
+        AppExecutors.runAsync(
+                () -> ShellHelper.runNonRootSync("logcat -d -s \"ForceDozeService\",\"ForceDoze\"").getOut(),
+                result -> {
+                    DialogHelper.dismissSafely(progressDialog);
+                    if (isFinishing() || isDestroyed()) {
+                        return;
+                    }
+                    EditText logcatEd = findViewById(R.id.editText);
                     logcatEd.setLongClickable(false);
                     logcatEd.setFocusable(false);
                     logcatEd.setClickable(true);
-                    logcatEd.setText(result.toString());
-                } else {
-                    log = null;
-                    logcatEd.setLongClickable(false);
-                    logcatEd.setFocusable(false);
-                    logcatEd.setClickable(true);
-                    logcatEd.setText("Unable to get logcat");
-                }
-            }
-
-            @Override
-            public void onError(Context context, Exception e) {
-                Log.e(TAG, "Error getting logcat: " + e.getMessage());
-            }
-        });
+                    if (result != null) {
+                        log = result;
+                        logcatEd.setText(TextUtils.join("\n", result));
+                    } else {
+                        log = null;
+                        logcatEd.setText("Unable to get logcat");
+                    }
+                },
+                e -> {
+                    DialogHelper.dismissSafely(progressDialog);
+                    Log.e(TAG, "Error getting logcat: " + e.getMessage());
+                });
     }
 
     public void getFullLogcat() {
-        Tasks.executeInBackground(LogActivity.this, new BackgroundWork<List<String>>() {
-            @Override
-            public List<String> doInBackground() throws Exception {
-                List<String> output = Shell.SH.run("logcat -d");
-                return output;
-            }
-        }, new Completion<List<String>>() {
-            @Override
-            public void onSuccess(Context context, List<String> result) {
-                if (progressDialog != null) {
-                    progressDialog.cancel();
-                }
-
-                if (result != null) {
-                    saveAndShareFullLog(result);
-                } else {
-                    log("Unable to get full logcat");
-                }
-            }
-
-            @Override
-            public void onError(Context context, Exception e) {
-                Log.e(TAG, "Error getting logcat: " + e.getMessage());
-            }
-        });
+        AppExecutors.runAsync(
+                () -> ShellHelper.runNonRootSync("logcat -d").getOut(),
+                result -> {
+                    DialogHelper.dismissSafely(progressDialog);
+                    if (isFinishing() || isDestroyed()) {
+                        return;
+                    }
+                    if (result != null) {
+                        saveAndShareFullLog(result);
+                    } else {
+                        log("Unable to get full logcat");
+                    }
+                },
+                e -> {
+                    DialogHelper.dismissSafely(progressDialog);
+                    Log.e(TAG, "Error getting logcat: " + e.getMessage());
+                });
     }
 
     public void grantLogsPermissionAndPrintLog() {
         if (!Utils.isReadLogsPermissionGranted(getApplicationContext())) {
-            Tasks.executeInBackground(LogActivity.this, new BackgroundWork<Boolean>() {
-                @Override
-                public Boolean doInBackground() throws Exception {
-                    return Shell.SU.available();
-                }
-            }, new Completion<Boolean>() {
-                @Override
-                public void onSuccess(Context context, Boolean result) {
-                    if (progressDialog != null) {
-                        progressDialog.dismiss();
-                    }
-                    isSuAvailable = result;
-                    if (isSuAvailable) {
-                        if (!Utils.isReadLogsPermissionGranted(context)) {
-                            executeCommand("pm grant com.akylas.enforcedoze android.permission.READ_LOGS");
+            AppExecutors.runAsync(
+                    ShellHelper::checkRootAccess,
+                    result -> {
+                        DialogHelper.dismissSafely(progressDialog);
+                        if (isFinishing() || isDestroyed()) {
+                            return;
                         }
-                        getAndPrintLogcat();
-                    } else {
-                        MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(LogActivity.this);
-                        builder.setTitle(getString(R.string.error_text));
-                        builder.setMessage(getString(R.string.read_logcat_su_not_avail_or_denied_error_text));
-                        builder.setPositiveButton(getString(R.string.okay_button_text), new DialogInterface.OnClickListener() {
-                            @Override
-                            public void onClick(DialogInterface dialogInterface, int i) {
-                                dialogInterface.dismiss();
+                        isSuAvailable = Boolean.TRUE.equals(result);
+                        if (isSuAvailable || Utils.isShizukuMode(this)) {
+                            if (!Utils.isReadLogsPermissionGranted(this)) {
+                                executeCommand("pm grant com.akylas.enforcedoze android.permission.READ_LOGS");
                             }
-                        });
-                        builder.show();
-                    }
-                }
-
-                @Override
-                public void onError(Context context, Exception e) {
-                    Log.e(TAG, "Error querying SU: " + e.getMessage());
-                }
-            });
+                            getAndPrintLogcat();
+                        } else {
+                            new MaterialAlertDialogBuilder(LogActivity.this)
+                                    .setTitle(getString(R.string.error_text))
+                                    .setMessage(getString(R.string.read_logcat_su_not_avail_or_denied_error_text))
+                                    .setPositiveButton(getString(R.string.okay_button_text), (dialogInterface, i) -> dialogInterface.dismiss())
+                                    .show();
+                        }
+                    },
+                    e -> {
+                        DialogHelper.dismissSafely(progressDialog);
+                        Log.e(TAG, "Error querying SU: " + e.getMessage());
+                    });
         } else {
             getAndPrintLogcat();
         }
     }
 
     public void executeCommand(final String command) {
-        AsyncTask.execute(new Runnable() {
-            @Override
-            public void run() {
-                List<String> output = Shell.SU.run(command);
-                if (output != null) {
-                    printShellOutput(output);
-                } else {
-                    log("Error occurred while executing command (" + command + ")");
-                }
+        ShellHelper.runRootAsync(this, command, (exitCode, stdout, stderr) -> {
+            if (exitCode == 0) {
+                printShellOutput(stdout);
+            } else {
+                log("Error occurred while executing command (" + command + ")");
             }
         });
     }
 
-    public void printShellOutput(List<String> output) {
-        if (!output.isEmpty()) {
+    public void printShellOutput(@Nullable List<String> output) {
+        if (output != null && !output.isEmpty()) {
             for (String s : output) {
                 log(s);
             }
@@ -214,34 +184,39 @@ public class LogActivity extends AppCompatActivity {
     }
 
     public void saveAndShareLog() {
-        File file = new File(getExternalFilesDir(null), "app_log_forcedoze.txt");
-        try {
-            OutputStream os = new FileOutputStream(file);
-            os.write(log.toString().getBytes());
-            os.close();
-        } catch (IOException e) {
-            e.printStackTrace();
+        if (log == null) {
+            Toast.makeText(this, "No log data available to share", Toast.LENGTH_SHORT).show();
+            return;
         }
-
-        shareLogFile("app_log_forcedoze.txt");
+        writeAndShareLog("app_log_forcedoze.txt", log);
     }
 
-    public void saveAndShareFullLog(List<String> logcat) {
-        File file = new File(getExternalFilesDir(null), "full_logcat_forcedoze.txt");
-        try {
-            OutputStream os = new FileOutputStream(file);
-            os.write(logcat.toString().getBytes());
-            os.close();
-        } catch (IOException e) {
-            e.printStackTrace();
-        }
-        shareLogFile("full_logcat_forcedoze.txt");
+    public void saveAndShareFullLog(@NonNull List<String> logcat) {
+        writeAndShareLog("full_logcat_forcedoze.txt", logcat);
     }
 
-    public void shareLogFile(String filename) {
-        Intent intent = new Intent(android.content.Intent.ACTION_SEND);
+    private void writeAndShareLog(@NonNull String filename, @NonNull List<String> lines) {
+        File dir = getExternalFilesDir(null);
+        if (dir == null) {
+            Log.e(TAG, "External files directory unavailable");
+            return;
+        }
+        File file = new File(dir, filename);
+        try (OutputStream os = new FileOutputStream(file)) {
+            os.write(TextUtils.join("\n", lines).getBytes(StandardCharsets.UTF_8));
+        } catch (IOException e) {
+            Log.e(TAG, "Failed writing log file: " + e.getMessage());
+            return;
+        }
+        shareLogFile(file);
+    }
+
+    public void shareLogFile(@NonNull File file) {
+        Uri uri = FileProvider.getUriForFile(this, BuildConfig.APPLICATION_ID + ".fileprovider", file);
+        Intent intent = new Intent(Intent.ACTION_SEND);
         intent.setType("text/plain");
-        intent.putExtra(Intent.EXTRA_STREAM, Uri.fromFile(new File(getExternalFilesDir(null), filename)));
+        intent.putExtra(Intent.EXTRA_STREAM, uri);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         startActivity(Intent.createChooser(intent, ""));
     }
 }

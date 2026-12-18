@@ -2,45 +2,50 @@ package com.akylas.enforcedoze;
 
 import static com.akylas.enforcedoze.Utils.logToLogcat;
 
-import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.os.Bundle;
-import android.preference.PreferenceManager;
+import android.util.Log;
+import android.view.Menu;
+import android.view.MenuItem;
 
-import androidx.appcompat.widget.Toolbar;
-import androidx.localbroadcastmanager.content.LocalBroadcastManager;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.annotation.NonNull;
+import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.appcompat.widget.Toolbar;
+import androidx.preference.PreferenceManager;
 import androidx.recyclerview.widget.ItemTouchHelper;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
-import android.text.InputType;
-import android.util.Log;
-import android.view.Menu;
-import android.view.MenuItem;
-import android.widget.ListView;
-
-import com.afollestad.materialdialogs.MaterialDialog;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
-import com.nanotasks.BackgroundWork;
-import com.nanotasks.Completion;
-import com.nanotasks.Tasks;
 
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
-import java.util.List;
 
 public class BlockAppsActivity extends AppCompatActivity {
+
+    public static final String TAG = "BlockAppsActivity";
     RecyclerView recyclerView;
     SharedPreferences sharedPreferences;
     AppsAdapter blockDozeApps;
     ArrayList<String> blockedPackages;
     ArrayList<AppsItem> listData;
-    public static String TAG = "BlockAppsActivity";
     boolean isSuAvailable = false;
-    MaterialDialog progressDialog = null;
+    AlertDialog progressDialog = null;
+
+    private final ActivityResultLauncher<Intent> packageChooserLauncher =
+            registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
+                if (result.getResultCode() == RESULT_OK && result.getData() != null) {
+                    String pkg = result.getData().getStringExtra("package_name");
+                    if (pkg != null && !pkg.isEmpty()) {
+                        verifyAndAddPackage(pkg);
+                    }
+                }
+            });
 
     private static void log(String message) {
         logToLogcat(TAG, message);
@@ -53,39 +58,46 @@ public class BlockAppsActivity extends AppCompatActivity {
 
         Toolbar toolbar = findViewById(R.id.toolbar);
         setSupportActionBar(toolbar);
-        getSupportActionBar().setDisplayHomeAsUpEnabled(true);
+        if (getSupportActionBar() != null) {
+            getSupportActionBar().setDisplayHomeAsUpEnabled(true);
+        }
 
-        recyclerView =  findViewById(R.id.recycler_view);
+        recyclerView = findViewById(R.id.recycler_view);
         recyclerView.setLayoutManager(new LinearLayoutManager(this));
         recyclerView.setHasFixedSize(true);
         ItemTouchHelper.SimpleCallback simpleItemTouchCallback = new ItemTouchHelper.SimpleCallback(0, ItemTouchHelper.LEFT | ItemTouchHelper.RIGHT) {
-            public boolean onMove(RecyclerView recyclerView,
-                                  RecyclerView.ViewHolder viewHolder, RecyclerView.ViewHolder target) {
-                return false;// true if moved, false otherwise
+            @Override
+            public boolean onMove(@NonNull RecyclerView recyclerView,
+                                  @NonNull RecyclerView.ViewHolder viewHolder,
+                                  @NonNull RecyclerView.ViewHolder target) {
+                return false;
             }
 
             @Override
-            public void onSwiped(RecyclerView.ViewHolder viewHolder, int swipeDir) {
-                verifyAndRemovePackage(listData.get(viewHolder.getLayoutPosition()).getAppPackageName());
+            public void onSwiped(@NonNull RecyclerView.ViewHolder viewHolder, int swipeDir) {
+                int pos = viewHolder.getBindingAdapterPosition();
+                if (pos != RecyclerView.NO_POSITION && pos < listData.size()) {
+                    verifyAndRemovePackage(listData.get(pos).getAppPackageName());
+                }
             }
         };
-        ItemTouchHelper itemTouchHelper = new ItemTouchHelper(simpleItemTouchCallback);
-        itemTouchHelper.attachToRecyclerView(recyclerView);
+        new ItemTouchHelper(simpleItemTouchCallback).attachToRecyclerView(recyclerView);
+
         blockedPackages = new ArrayList<>();
         listData = new ArrayList<>();
         sharedPreferences = PreferenceManager.getDefaultSharedPreferences(this);
         blockDozeApps = new AppsAdapter(this, listData);
         recyclerView.setAdapter(blockDozeApps);
-        loadPackagesFromBlockList();
         isSuAvailable = sharedPreferences.getBoolean("isSuAvailable", false);
+        loadPackagesFromBlockList();
     }
 
     @Override
     protected void onDestroy() {
         super.onDestroy();
-        if (Utils.isMyServiceRunning(ForceDozeService.class, BlockAppsActivity.this)) {
-            Intent intent = new Intent("reload-app-blocklist");
-            LocalBroadcastManager.getInstance(this).sendBroadcast(intent);
+        DialogHelper.dismissSafely(progressDialog);
+        if (Utils.isMyServiceRunning(ForceDozeService.class, this)) {
+            LocalEvents.send(LocalEvents.ACTION_RELOAD_APP_BLOCKLIST);
         }
     }
 
@@ -96,116 +108,86 @@ public class BlockAppsActivity extends AppCompatActivity {
     }
 
     @Override
-    public boolean onOptionsItemSelected(MenuItem item) {
+    public boolean onOptionsItemSelected(@NonNull MenuItem item) {
         int id = item.getItemId();
         if (id == R.id.action_add_app_doze_blocklist) {
-            startActivityForResult(new Intent(BlockAppsActivity.this, PackageChooserActivity.class), 505);
+            packageChooserLauncher.launch(new Intent(BlockAppsActivity.this, PackageChooserActivity.class));
+            return true;
         } else if (id == R.id.action_add_app_doze_blocklist_package) {
             showManuallyAddPackageDialog();
+            return true;
         } else if (id == R.id.action_remove_app_doze_blocklist_package) {
             showManuallyRemovePackageDialog();
+            return true;
         } else if (id == R.id.action_app_doze_blacklist_more_info) {
             displayDialog(getString(R.string.app_blocklist_dialog_title), getString(R.string.app_blocklist_dialog_text));
+            return true;
         } else if (id == android.R.id.home) {
-            onBackPressed();
+            getOnBackPressedDispatcher().onBackPressed();
             return true;
         }
         return super.onOptionsItemSelected(item);
     }
 
-    @Override
-    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        super.onActivityResult(requestCode, resultCode, data);
-        if (data != null) {
-            if (requestCode == 505) {
-                String pkg = data.getStringExtra("package_name");
-                verifyAndAddPackage(pkg);
-            } else if (requestCode == 506) {
-                String pkg = data.getStringExtra("package_name");
-                verifyAndRemovePackage(pkg);
-            }
-        }
-    }
-
     public void loadPackagesFromBlockList() {
         log("Loading blocked packages...");
-        progressDialog = new MaterialDialog.Builder(this)
-                .title(getString(R.string.please_wait_text))
-                .autoDismiss(false)
-                .cancelable(false)
-                .content(getString(R.string.loading_blocked_packages))
-                .progress(true, 0)
-                .show();
+        DialogHelper.dismissSafely(progressDialog);
+        progressDialog = DialogHelper.showProgressDialog(
+                this,
+                R.string.please_wait_text,
+                R.string.loading_blocked_packages);
 
-        Tasks.executeInBackground(BlockAppsActivity.this, new BackgroundWork<List<String>>() {
-            @Override
-            public List<String> doInBackground() throws Exception {
-                List<String> packages = new ArrayList<>(sharedPreferences.getStringSet("dozeAppBlockList", new LinkedHashSet<String>()));
-                return new ArrayList<>(new LinkedHashSet<>(packages));
-            }
-        }, new Completion<List<String>>() {
-            @Override
-            public void onSuccess(Context context, List<String> result) {
-                if (progressDialog != null) {
-                    progressDialog.dismiss();
-                }
-
-                if (!result.isEmpty()) {
-                    if (!listData.isEmpty() || !blockedPackages.isEmpty()) {
-                        listData.clear();
-                        blockedPackages.clear();
+        AppExecutors.runAsync(
+                () -> new ArrayList<>(new LinkedHashSet<>(
+                        sharedPreferences.getStringSet("dozeAppBlockList", new LinkedHashSet<>()))),
+                result -> {
+                    DialogHelper.dismissSafely(progressDialog);
+                    if (isFinishing() || isDestroyed()) {
+                        return;
                     }
-                    for (String r : result) {
-                        AppsItem appItem = new AppsItem();
-                        appItem.setAppPackageName(r);
-                        blockedPackages.add(r);
-                        try {
-                            appItem.setAppName(getPackageManager().getApplicationLabel(getPackageManager().getApplicationInfo(r, PackageManager.GET_META_DATA)).toString());
-                        } catch (PackageManager.NameNotFoundException e) {
-                            appItem.setAppName("System package");
+                    listData.clear();
+                    blockedPackages.clear();
+                    if (result != null) {
+                        PackageManager pm = getPackageManager();
+                        for (String r : result) {
+                            AppsItem appItem = new AppsItem();
+                            appItem.setAppPackageName(r);
+                            blockedPackages.add(r);
+                            try {
+                                appItem.setAppName(pm.getApplicationLabel(
+                                        pm.getApplicationInfo(r, PackageManager.GET_META_DATA)).toString());
+                            } catch (PackageManager.NameNotFoundException e) {
+                                appItem.setAppName("System package");
+                            }
+                            listData.add(appItem);
                         }
-                        listData.add(appItem);
                     }
                     blockDozeApps.notifyDataSetChanged();
-                }
-
-                log("Blocked packages: " + listData.size() + " packages in total");
-            }
-
-            @Override
-            public void onError(Context context, Exception e) {
-                Log.e(TAG, "Error loading blocklist packages: " + e.getMessage());
-
-            }
-        });
+                    log("Blocked packages: " + listData.size() + " packages in total");
+                },
+                e -> {
+                    DialogHelper.dismissSafely(progressDialog);
+                    Log.e(TAG, "Error loading blocklist packages: " + e.getMessage());
+                });
     }
 
     public void showManuallyAddPackageDialog() {
-        new MaterialDialog.Builder(this)
-                .title(getString(R.string.block_app_dialog_title))
-                .content(R.string.name_of_package_doze_block)
-                .inputType(InputType.TYPE_CLASS_TEXT)
-                .input("com.spotify.music", "", false, new MaterialDialog.InputCallback() {
-                    @Override
-                    public void onInput(MaterialDialog dialog, CharSequence input) {
-                        verifyAndAddPackage(input.toString());
-                    }
-                }).show();
+        DialogHelper.showInputDialog(
+                this,
+                getString(R.string.block_app_dialog_title),
+                getString(R.string.name_of_package_doze_block),
+                "com.spotify.music",
+                this::verifyAndAddPackage);
     }
 
     public void showManuallyRemovePackageDialog() {
-        new MaterialDialog.Builder(this)
-                .title(getString(R.string.block_app_dialog_title))
-                .content(R.string.name_of_package_doze_block_remove)
-                .inputType(InputType.TYPE_CLASS_TEXT)
-                .input("com.spotify.music", "", false, new MaterialDialog.InputCallback() {
-                    @Override
-                    public void onInput(MaterialDialog dialog, CharSequence input) {
-                        verifyAndRemovePackage(input.toString());
-                    }
-                }).show();
+        DialogHelper.showInputDialog(
+                this,
+                getString(R.string.block_app_dialog_title),
+                getString(R.string.name_of_package_doze_block_remove),
+                "com.spotify.music",
+                this::verifyAndRemovePackage);
     }
-
 
     public void verifyAndAddPackage(String packageName) {
         if (blockedPackages.contains(packageName)) {
@@ -227,21 +209,22 @@ public class BlockAppsActivity extends AppCompatActivity {
 
     public void modifyBlockList(String packageName, boolean remove) {
         if (remove) {
-            log("Removing app " + packageName + " to Doze app blocklist");
+            log("Removing app " + packageName + " from Doze app blocklist");
             blockedPackages.remove(packageName);
-            sharedPreferences.edit().putStringSet("dozeAppBlockList", new LinkedHashSet<>(blockedPackages)).apply();
         } else {
-            blockedPackages.add(packageName);
             log("Adding app " + packageName + " to Doze app blocklist");
-            sharedPreferences.edit().putStringSet("dozeAppBlockList", new LinkedHashSet<>(blockedPackages)).apply();
+            blockedPackages.add(packageName);
         }
+        sharedPreferences.edit()
+                .putStringSet("dozeAppBlockList", new LinkedHashSet<>(blockedPackages))
+                .apply();
     }
 
     public void displayDialog(String title, String message) {
-        MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(this);
-        builder.setTitle(title);
-        builder.setMessage(message);
-        builder.setPositiveButton(getString(R.string.close_button_text), null);
-        builder.show();
+        new MaterialAlertDialogBuilder(this)
+                .setTitle(title)
+                .setMessage(message)
+                .setPositiveButton(getString(R.string.close_button_text), null)
+                .show();
     }
 }

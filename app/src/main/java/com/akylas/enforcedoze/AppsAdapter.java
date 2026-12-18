@@ -1,20 +1,14 @@
 package com.akylas.enforcedoze;
 
 import android.content.Context;
-import android.content.Intent;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.ArrayAdapter;
-import android.widget.BaseAdapter;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.recyclerview.widget.RecyclerView;
-
-import com.google.android.material.card.MaterialCardView;
-import com.google.android.material.elevation.SurfaceColors;
 
 import java.util.ArrayList;
 
@@ -30,9 +24,10 @@ public class AppsAdapter extends RecyclerView.Adapter<AppsAdapter.ViewHolder> {
             appPackageName = itemView.findViewById(R.id.appPackageName);
         }
     }
-    private ArrayList<AppsItem> listData;
 
-    public AppsAdapter(Context aContext, ArrayList<AppsItem> listData) {
+    private final ArrayList<AppsItem> listData;
+
+    public AppsAdapter(Context context, ArrayList<AppsItem> listData) {
         this.listData = listData;
     }
 
@@ -61,7 +56,9 @@ public class AppsAdapter extends RecyclerView.Adapter<AppsAdapter.ViewHolder> {
     @Override
     public void onBindViewHolder(@NonNull ViewHolder holder, int position) {
         AppsItem item = getItem(position);
-        holder.appName.setText(item.getAppName());
-        holder.appPackageName.setText(item.getAppPackageName());
+        if (item != null) {
+            holder.appName.setText(item.getAppName());
+            holder.appPackageName.setText(item.getAppPackageName());
+        }
     }
 }

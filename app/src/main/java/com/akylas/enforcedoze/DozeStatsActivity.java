@@ -2,28 +2,22 @@ package com.akylas.enforcedoze;
 
 import static com.akylas.enforcedoze.Utils.logToLogcat;
 
-import android.content.Context;
-import android.content.DialogInterface;
-import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Bundle;
-import android.preference.PreferenceManager;
-
-import androidx.appcompat.widget.Toolbar;
-import androidx.core.view.ViewCompat;
-import androidx.core.view.WindowInsetsCompat;
-import androidx.localbroadcastmanager.content.LocalBroadcastManager;
-import androidx.appcompat.app.AppCompatActivity;
 import android.util.Log;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.widget.ListView;
 
-import com.afollestad.materialdialogs.MaterialDialog;
+import androidx.annotation.NonNull;
+import androidx.appcompat.app.AlertDialog;
+import androidx.appcompat.app.AppCompatActivity;
+import androidx.appcompat.widget.Toolbar;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.preference.PreferenceManager;
+
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
-import com.nanotasks.BackgroundWork;
-import com.nanotasks.Completion;
-import com.nanotasks.Tasks;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -32,14 +26,14 @@ import java.util.Set;
 
 public class DozeStatsActivity extends AppCompatActivity {
 
-    /* Old Doze stats activity left to show a compact view of Doze stats and to handle some edge cases */
+    /* Compact view of raw Doze stats entries */
 
+    public static final String TAG = "EnforceDoze";
     ArrayList<BatteryConsumptionItem> batteryConsumptionItems;
     Set<String> dozeUsageStats;
     ListView listView;
     BatteryConsumptionAdapter batteryConsumptionAdapter;
-    MaterialDialog progressDialog = null;
-    public static String TAG = "EnforceDoze";
+    AlertDialog progressDialog = null;
 
     private static void log(String message) {
         logToLogcat(TAG, message);
@@ -52,18 +46,21 @@ public class DozeStatsActivity extends AppCompatActivity {
 
         Toolbar toolbar = findViewById(R.id.toolbar);
         setSupportActionBar(toolbar);
-        getSupportActionBar().setDisplayHomeAsUpEnabled(true);
+        if (getSupportActionBar() != null) {
+            getSupportActionBar().setDisplayHomeAsUpEnabled(true);
+        }
 
-        listView = (ListView) findViewById(R.id.listView);
+        listView = findViewById(R.id.listView);
         batteryConsumptionItems = new ArrayList<>();
-        dozeUsageStats = PreferenceManager.getDefaultSharedPreferences(getApplicationContext()).getStringSet("dozeUsageDataAdvanced", new LinkedHashSet<String>());
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(getApplicationContext());
+        dozeUsageStats = new LinkedHashSet<>(prefs.getStringSet("dozeUsageDataAdvanced", new LinkedHashSet<>()));
         if (!dozeUsageStats.isEmpty()) {
-            ArrayList<String> sortedList = new ArrayList<String>(dozeUsageStats);
+            ArrayList<String> sortedList = new ArrayList<>(dozeUsageStats);
             Collections.sort(sortedList);
             Collections.reverse(sortedList);
-            for (int i = 0; i < dozeUsageStats.size(); i++) {
+            for (String entry : sortedList) {
                 BatteryConsumptionItem item = new BatteryConsumptionItem();
-                item.setTimestampPercCombo(sortedList.get(i));
+                item.setTimestampPercCombo(entry);
                 batteryConsumptionItems.add(item);
             }
         }
@@ -72,20 +69,22 @@ public class DozeStatsActivity extends AppCompatActivity {
 
         ViewCompat.setOnApplyWindowInsetsListener(listView, (v, insets) -> {
             if (listView != null) {
-                int bottomInset = insets
-                        .getInsets(WindowInsetsCompat.Type.systemBars())
-                        .bottom;
-
+                int bottomInset = insets.getInsets(WindowInsetsCompat.Type.systemBars()).bottom;
                 listView.setPadding(
                         listView.getPaddingLeft(),
                         listView.getPaddingTop(),
                         listView.getPaddingRight(),
-                        bottomInset
-                );
+                        bottomInset);
                 listView.setClipToPadding(false);
             }
             return insets;
         });
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        DialogHelper.dismissSafely(progressDialog);
     }
 
     @Override
@@ -95,68 +94,54 @@ public class DozeStatsActivity extends AppCompatActivity {
     }
 
     @Override
-    public boolean onOptionsItemSelected(MenuItem item) {
+    public boolean onOptionsItemSelected(@NonNull MenuItem item) {
         int id = item.getItemId();
         if (id == R.id.action_clear_stats) {
             clearStats();
+            return true;
         } else if (id == android.R.id.home) {
-            onBackPressed();
+            getOnBackPressedDispatcher().onBackPressed();
             return true;
         }
         return super.onOptionsItemSelected(item);
     }
 
     public void clearStats() {
-        progressDialog = new MaterialDialog.Builder(this)
-                .title(getString(R.string.please_wait_text))
-                .cancelable(false)
-                .autoDismiss(false)
-                .content(getString(R.string.clearing_doze_stats_text))
-                .progress(true, 0)
-                .show();
+        progressDialog = DialogHelper.showProgressDialog(
+                this,
+                R.string.please_wait_text,
+                R.string.clearing_doze_stats_text);
 
-        Tasks.executeInBackground(DozeStatsActivity.this, new BackgroundWork<Boolean>() {
-            @Override
-            public Boolean doInBackground() throws Exception {
-                log("Clearing Doze stats");
-                SharedPreferences sharedPreferences = PreferenceManager.getDefaultSharedPreferences(getApplicationContext());
-                SharedPreferences.Editor editor = sharedPreferences.edit();
-                editor.remove("dozeUsageDataAdvanced");
-                return editor.commit();
-            }
-        }, new Completion<Boolean>() {
-            @Override
-            public void onSuccess(Context context, Boolean result) {
-                if (progressDialog != null) {
-                    progressDialog.dismiss();
-                }
-                if (result) {
-                    log("Doze stats successfully cleared");
-                    if (Utils.isMyServiceRunning(ForceDozeService.class, context)) {
-                        Intent intent = new Intent("reload-settings");
-                        LocalBroadcastManager.getInstance(context).sendBroadcast(intent);
+        AppExecutors.runAsync(
+                () -> {
+                    log("Clearing Doze stats");
+                    return PreferenceManager.getDefaultSharedPreferences(getApplicationContext())
+                            .edit()
+                            .remove("dozeUsageDataAdvanced")
+                            .commit();
+                },
+                result -> {
+                    DialogHelper.dismissSafely(progressDialog);
+                    if (isFinishing() || isDestroyed()) {
+                        return;
                     }
-                    batteryConsumptionItems.clear();
-                    batteryConsumptionAdapter.notifyDataSetChanged();
-                    MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(context);
-                    builder.setTitle(getString(R.string.cleared_text));
-                    builder.setMessage(getString(R.string.doze_battery_stats_clear_msg));
-                    builder.setPositiveButton(getString(R.string.close_button_text), new DialogInterface.OnClickListener() {
-                        @Override
-                        public void onClick(DialogInterface dialogInterface, int i) {
-                            dialogInterface.dismiss();
+                    if (Boolean.TRUE.equals(result)) {
+                        log("Doze stats successfully cleared");
+                        if (Utils.isMyServiceRunning(ForceDozeService.class, this)) {
+                            LocalEvents.send(LocalEvents.ACTION_RELOAD_SETTINGS);
                         }
-                    });
-                    builder.show();
-                }
-
-            }
-
-            @Override
-            public void onError(Context context, Exception e) {
-                Log.e(TAG, "Error clearing Doze stats: " + e.getMessage());
-
-            }
-        });
+                        batteryConsumptionItems.clear();
+                        batteryConsumptionAdapter.notifyDataSetChanged();
+                        new MaterialAlertDialogBuilder(this)
+                                .setTitle(getString(R.string.cleared_text))
+                                .setMessage(getString(R.string.doze_battery_stats_clear_msg))
+                                .setPositiveButton(getString(R.string.close_button_text), (dialogInterface, i) -> dialogInterface.dismiss())
+                                .show();
+                    }
+                },
+                e -> {
+                    DialogHelper.dismissSafely(progressDialog);
+                    Log.e(TAG, "Error clearing Doze stats: " + e.getMessage());
+                });
     }
 }

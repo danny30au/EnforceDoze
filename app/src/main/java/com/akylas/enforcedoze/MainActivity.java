@@ -3,66 +3,43 @@ package com.akylas.enforcedoze;
 import static com.akylas.enforcedoze.Utils.logToLogcat;
 
 import android.Manifest;
-import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ComponentName;
 import android.content.Context;
-import android.content.DialogInterface;
 import android.content.Intent;
-import android.content.IntentFilter;
 import android.content.SharedPreferences;
-import android.content.pm.PackageManager;
 import android.graphics.Color;
-import android.os.AsyncTask;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Handler;
-import android.os.HandlerThread;
-import android.preference.Preference;
-import android.preference.PreferenceManager;
+import android.provider.Settings;
 import android.service.quicksettings.TileService;
-
-import androidx.annotation.NonNull;
-import androidx.appcompat.widget.Toolbar;
-import androidx.coordinatorlayout.widget.CoordinatorLayout;
-
-import com.google.android.material.button.MaterialButton;
-import com.google.android.material.dialog.MaterialAlertDialogBuilder;
-import com.google.android.material.snackbar.Snackbar;
-
-import androidx.core.app.ActivityCompat;
-import androidx.localbroadcastmanager.content.LocalBroadcastManager;
-import androidx.appcompat.app.AppCompatActivity;
-import androidx.appcompat.widget.SwitchCompat;
-
-import android.text.SpannableString;
 import android.util.Log;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.widget.CompoundButton;
 import android.widget.TextView;
 
-import com.afollestad.materialdialogs.MaterialDialog;
-import com.nanotasks.Completion;
-import com.nanotasks.Tasks;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.appcompat.app.AlertDialog;
+import androidx.appcompat.app.AppCompatActivity;
+import androidx.appcompat.widget.SwitchCompat;
+import androidx.appcompat.widget.Toolbar;
+import androidx.coordinatorlayout.widget.CoordinatorLayout;
+import androidx.preference.PreferenceManager;
+
+import com.google.android.material.button.MaterialButton;
+import com.google.android.material.card.MaterialCardView;
+import com.google.android.material.color.MaterialColors;
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+import com.google.android.material.snackbar.Snackbar;
 
 import java.util.List;
 
-//import de.cketti.library.changelog.ChangeLog;
-import eu.chainfire.libsuperuser.Shell;
-import eu.chainfire.libsuperuser.StreamGobbler;
-import rikka.shizuku.Shizuku;
+public class MainActivity extends AppCompatActivity implements CompoundButton.OnCheckedChangeListener, SharedPreferences.OnSharedPreferenceChangeListener {
 
-public class MainActivity extends AppCompatActivity implements CompoundButton.OnCheckedChangeListener,  SharedPreferences.OnSharedPreferenceChangeListener {
-
-    private int mLastExitCode = -1;
-    private boolean mCommandRunning = false;
-    private HandlerThread mCallbackThread = null;
-    private static Shell.Interactive rootSession;
-    private static Shell.Interactive nonRootSession;
-    private UpdateForceDozeEnabledState updateStateFromTile;
-    public static String TAG = "EnforceDoze";
+    public static final String TAG = "EnforceDoze";
     SharedPreferences settings;
     SharedPreferences.Editor editor;
     boolean isDozeEnabledByOEM = true;
@@ -74,11 +51,39 @@ public class MainActivity extends AppCompatActivity implements CompoundButton.On
     boolean isWriteSecureSettingsPermGranted = false;
     boolean ignoreLockscreenTimeout = true;
     SwitchCompat toggleForceDozeSwitch;
-    MaterialDialog progressDialog = null;
+    AlertDialog progressDialog = null;
     TextView textViewStatus;
     CoordinatorLayout coordinatorLayout;
     ShizukuHandler shizukuHandler;
     MaterialButton btnEnableDozeUnsupported;
+
+    private final LocalEvents.Listener updateStateFromTileListener = intent -> {
+        log("User toggled the QuickTile, now updating the state in app");
+        toggleForceDozeSwitch.setChecked(intent.getBooleanExtra("isActive", false));
+    };
+
+    private final ActivityResultLauncher<String> notificationPermissionLauncher =
+            registerForActivityResult(new ActivityResultContracts.RequestPermission(), granted -> {
+                if (!Boolean.TRUE.equals(granted)) {
+                    PreferenceManager.getDefaultSharedPreferences(getApplicationContext())
+                            .edit()
+                            .putBoolean("showPersistentNotif", false)
+                            .apply();
+                }
+                if (!Utils.isReadPhoneStatePermissionGranted(this)) {
+                    requestReadPhoneStatePermission();
+                }
+            });
+
+    private final ActivityResultLauncher<String> readPhoneStatePermissionLauncher =
+            registerForActivityResult(new ActivityResultContracts.RequestPermission(), granted -> {
+                if (!Boolean.TRUE.equals(granted)) {
+                    PreferenceManager.getDefaultSharedPreferences(getApplicationContext())
+                            .edit()
+                            .putBoolean("showPersistentNotif", false)
+                            .apply();
+                }
+            });
 
     private static void log(String message) {
         logToLogcat(TAG, message);
@@ -98,60 +103,47 @@ public class MainActivity extends AppCompatActivity implements CompoundButton.On
         updateHeroCard();
     }
 
-    // active service gets the primary tone, everything else the quieter secondary one
     private void updateHeroCard() {
-        com.google.android.material.card.MaterialCardView hero = findViewById(R.id.heroCard);
+        MaterialCardView hero = findViewById(R.id.heroCard);
         if (hero == null) return;
-        int containerAttr = serviceEnabled ? com.google.android.material.R.attr.colorPrimaryContainer : com.google.android.material.R.attr.colorSecondaryContainer;
-        int onContainerAttr = serviceEnabled ? com.google.android.material.R.attr.colorOnPrimaryContainer : com.google.android.material.R.attr.colorOnSecondaryContainer;
-        hero.setCardBackgroundColor(com.google.android.material.color.MaterialColors.getColor(this, containerAttr, 0));
-        int onContainer = com.google.android.material.color.MaterialColors.getColor(this, onContainerAttr, 0);
+        int containerAttr = serviceEnabled
+                ? com.google.android.material.R.attr.colorPrimaryContainer
+                : com.google.android.material.R.attr.colorSecondaryContainer;
+        int onContainerAttr = serviceEnabled
+                ? com.google.android.material.R.attr.colorOnPrimaryContainer
+                : com.google.android.material.R.attr.colorOnSecondaryContainer;
+        hero.setCardBackgroundColor(MaterialColors.getColor(this, containerAttr, 0));
+        int onContainer = MaterialColors.getColor(this, onContainerAttr, 0);
         textViewStatus.setTextColor(onContainer);
         toggleForceDozeSwitch.setTextColor(onContainer);
     }
 
     private void showRootBanner() {
-        findViewById(R.id.rootBanner).setVisibility(android.view.View.VISIBLE);
+        findViewById(R.id.rootBanner).setVisibility(View.VISIBLE);
         findViewById(R.id.btnRootWorkaround).setOnClickListener(v -> showRootWorkaroundInstructions());
-    }
-
-    private void updateToggleEnabled() {
-        serviceEnabled = settings.getBoolean("serviceEnabled", false);
-        toggleForceDozeSwitch.setOnCheckedChangeListener(null);
-        toggleForceDozeSwitch.setChecked(serviceEnabled);
-        toggleForceDozeSwitch.setOnCheckedChangeListener(this);
-
-        if (serviceEnabled) {
-            textViewStatus.setText(R.string.service_active);
-        } else {
-            textViewStatus.setText(R.string.service_inactive);
-        }
     }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-
         setContentView(R.layout.activity_main);
         Toolbar toolbar = findViewById(R.id.toolbar);
         setSupportActionBar(toolbar);
 
-        CustomTabs.with(getApplicationContext()).warm();
         settings = PreferenceManager.getDefaultSharedPreferences(getApplicationContext());
         isDozeEnabledByOEM = Utils.checkForAutoPowerModesFlag();
         isDozeDisabled = settings.getBoolean("isDozeDisabled", false);
         isSuAvailable = settings.getBoolean("isSuAvailable", false);
         ignoreLockscreenTimeout = settings.getBoolean("ignoreLockscreenTimeout", true);
-        toggleForceDozeSwitch = (SwitchCompat) findViewById(R.id.switch1);
+        toggleForceDozeSwitch = findViewById(R.id.switch1);
         isDumpPermGranted = Utils.isDumpPermissionGranted(getApplicationContext());
         isWriteSecureSettingsPermGranted = Utils.isSecureSettingsPermissionGranted(getApplicationContext());
-        textViewStatus = (TextView) findViewById(R.id.textView2);
-        updateStateFromTile = new UpdateForceDozeEnabledState();
-        LocalBroadcastManager.getInstance(this).registerReceiver(updateStateFromTile, new IntentFilter("update-state-from-tile"));
+        textViewStatus = findViewById(R.id.textView2);
+
+        LocalEvents.register(LocalEvents.ACTION_UPDATE_STATE_FROM_TILE, updateStateFromTileListener);
         toggleForceDozeSwitch.setOnCheckedChangeListener(null);
 
-        // Wire action buttons
         findViewById(R.id.btnSettings).setOnClickListener(v ->
                 startActivity(new Intent(MainActivity.this, SettingsActivity.class)));
         findViewById(R.id.btnDozeTunables).setOnClickListener(v -> showDozeTunablesActivity());
@@ -177,30 +169,24 @@ public class MainActivity extends AppCompatActivity implements CompoundButton.On
         }
 
         updateToggleState();
-
         toggleForceDozeSwitch.setOnCheckedChangeListener(this);
-        
-        // Initialize Shizuku handler
-        shizukuHandler = ShizukuHandler.getInstance(getApplicationContext());
 
-        // Check execution mode
+        shizukuHandler = ShizukuHandler.getInstance(getApplicationContext());
         boolean useShizuku = Utils.isShizukuMode(getApplicationContext());
-        
+
         if (useShizuku) {
-            // Shizuku mode - check if Shizuku is available
             log("Shizuku mode selected");
             shizukuHandler.checkShizukuAvailability();
             isShizukuAvailable = shizukuHandler.isShizukuAvailable();
-            
+
             if (!isShizukuAvailable) {
-                // Request Shizuku permission
                 try {
                     shizukuHandler.requestShizukuPermission();
                 } catch (Exception e) {
-                    e.printStackTrace();
+                    Log.e(TAG, "Failed to request Shizuku permission", e);
                 }
             }
-            
+
             if (!Utils.isDeviceRunningOnN() && isDumpPermGranted) {
                 log("android.permission.DUMP already granted and user not on Nougat, skipping setup checks");
                 doAfterSuCheckSetup();
@@ -216,14 +202,13 @@ public class MainActivity extends AppCompatActivity implements CompoundButton.On
                 toggleForceDozeSwitch.setChecked(false);
                 toggleForceDozeSwitch.setEnabled(false);
                 textViewStatus.setText(R.string.service_disabled);
-                MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(this);
-                builder.setTitle(getString(R.string.error_text));
-                builder.setMessage(getString(R.string.shizuku_not_available_error));
-                builder.setPositiveButton(getString(R.string.close_button_text), null);
-                builder.show();
+                new MaterialAlertDialogBuilder(this)
+                        .setTitle(getString(R.string.error_text))
+                        .setMessage(getString(R.string.shizuku_not_available_error))
+                        .setPositiveButton(getString(R.string.close_button_text), null)
+                        .show();
             }
         } else {
-            // Root mode - use existing logic
             if (!Utils.isDeviceRunningOnN() && isDumpPermGranted) {
                 log("android.permission.DUMP already granted and user not on Nougat, skipping SU check");
                 doAfterSuCheckSetup();
@@ -231,124 +216,79 @@ public class MainActivity extends AppCompatActivity implements CompoundButton.On
                 log("android.permission.DUMP & android.permission.WRITE_SECURE_SETTINGS already granted and user on Nougat, skipping SU check");
                 doAfterSuCheckSetup();
             } else {
-                progressDialog = new MaterialDialog.Builder(this)
-                    .title(R.string.please_wait_text)
-                    .autoDismiss(false)
-                    .cancelable(false)
-                    .content(R.string.requesting_su_access_text)
-                    .progress(true, 0)
-                    .show();
-            log("Check if SU is available, and request SU permission if it is");
-            Tasks.executeInBackground(MainActivity.this, () -> {
-                if (rootSession != null) {
-                    if (rootSession.isRunning()) {
-                        return true;
-                    } else {
-                        dispose();
-                    }
-                }
-
-                mCallbackThread = new HandlerThread("SU callback");
-                mCallbackThread.start();
-
-                mCommandRunning = true;
-                rootSession = new Shell.Builder().useSU()
-                        .setHandler(new Handler(mCallbackThread.getLooper()))
-                        .setOnSTDERRLineListener(mStderrListener)
-                        .open(mOpenListener);
-
-                waitForCommandFinished();
-
-                if (mLastExitCode != Shell.OnShellOpenResultListener.SHELL_RUNNING) {
-                    dispose();
-                    return false;
-                }
-
-                return true;
-            }, new Completion<Boolean>() {
-                @Override
-                public void onSuccess(Context context, Boolean result) {
-                    if (progressDialog != null) {
-                        progressDialog.dismiss();
-                    }
-                    isSuAvailable = result;
-                    updateEnableDozeUnsupportedButton();
-                    log("SU available: " + Boolean.toString(result));
-                    findViewById(R.id.rootBanner).setVisibility(isSuAvailable ? View.GONE : View.VISIBLE);
-                    if (isSuAvailable) {
-                        log("Phone is rooted and SU permission granted");
-                        editor = settings.edit();
-                        editor.putBoolean("isSuAvailable", true);
-                        editor.apply();
-                        if (!Utils.isDumpPermissionGranted(getApplicationContext())) {
-                                log("Granting android.permission.DUMP to com.akylas.enforcedoze");
-                                executeCommand("pm grant com.akylas.enforcedoze android.permission.DUMP");
-                        }
-                        if (!Utils.isReadPhoneStatePermissionGranted(getApplicationContext())) {
-                            log("Granting android.permission.READ_PHONE_STATE to com.akylas.enforcedoze");
-                            executeCommand("pm grant com.akylas.enforcedoze android.permission.READ_PHONE_STATE");
-                        }
-                        if (!Utils.isSecureSettingsPermissionGranted(getApplicationContext()) && Utils.isDeviceRunningOnN()) {
-                            log("Granting android.permission.WRITE_SECURE_SETTINGS to com.akylas.enforcedoze");
-                            executeCommand("pm grant com.akylas.enforcedoze android.permission.WRITE_SECURE_SETTINGS");
-                        }
-                        if (serviceEnabled) {
-                            toggleForceDozeSwitch.setChecked(true);
-                            if (!Utils.isMyServiceRunning(ForceDozeService.class, MainActivity.this)) {
-                                log("Starting ForceDozeService");
-                                Utils.startForceDozeService(context);
-                            } else {
-                                log("Service already running");
+                progressDialog = DialogHelper.showProgressDialog(
+                        this,
+                        R.string.please_wait_text,
+                        R.string.requesting_su_access_text);
+                log("Check if SU is available, and request SU permission if it is");
+                AppExecutors.runAsync(
+                        ShellHelper::checkRootAccess,
+                        result -> {
+                            DialogHelper.dismissSafely(progressDialog);
+                            if (isFinishing() || isDestroyed()) {
+                                return;
                             }
-                        } else {
-                            log("Service not enabled");
-                        }
-
-//                        ChangeLog cl = new ChangeLog(MainActivity.this);
-//                        if (cl.isFirstRun()) {
-//                            cl.getFullLogDialog().show();
-//                        }
-                    } else {
-                        log("SU permission denied or not available");
-                        toggleForceDozeSwitch.setChecked(false);
-                        toggleForceDozeSwitch.setEnabled(false);
-                        textViewStatus.setText(R.string.service_disabled);
-                        editor = settings.edit();
-                        editor.putBoolean("isSuAvailable", false);
-                        editor.apply();
-                        showRootBanner();
-                    }
-                }
-
-                @Override
-                public void onError(Context context, Exception e) {
-                    Log.e(TAG, "Error querying SU: " + e.getMessage());
-                    log("SU permission denied or not available");
-                    toggleForceDozeSwitch.setChecked(false);
-                    toggleForceDozeSwitch.setEnabled(false);
-                    textViewStatus.setText(R.string.service_disabled);
-                    editor = settings.edit();
-                    editor.putBoolean("isSuAvailable", false);
-                    editor.apply();
-                    showRootBanner();
-                }
-            });
+                            isSuAvailable = Boolean.TRUE.equals(result);
+                            updateEnableDozeUnsupportedButton();
+                            log("SU available: " + isSuAvailable);
+                            findViewById(R.id.rootBanner).setVisibility(isSuAvailable ? View.GONE : View.VISIBLE);
+                            if (isSuAvailable) {
+                                log("Phone is rooted and SU permission granted");
+                                settings.edit().putBoolean("isSuAvailable", true).apply();
+                                if (!Utils.isDumpPermissionGranted(getApplicationContext())) {
+                                    log("Granting android.permission.DUMP to com.akylas.enforcedoze");
+                                    executeCommand("pm grant com.akylas.enforcedoze android.permission.DUMP");
+                                }
+                                if (!Utils.isReadPhoneStatePermissionGranted(getApplicationContext())) {
+                                    log("Granting android.permission.READ_PHONE_STATE to com.akylas.enforcedoze");
+                                    executeCommand("pm grant com.akylas.enforcedoze android.permission.READ_PHONE_STATE");
+                                }
+                                if (!Utils.isSecureSettingsPermissionGranted(getApplicationContext()) && Utils.isDeviceRunningOnN()) {
+                                    log("Granting android.permission.WRITE_SECURE_SETTINGS to com.akylas.enforcedoze");
+                                    executeCommand("pm grant com.akylas.enforcedoze android.permission.WRITE_SECURE_SETTINGS");
+                                }
+                                if (serviceEnabled) {
+                                    toggleForceDozeSwitch.setChecked(true);
+                                    if (!Utils.isMyServiceRunning(ForceDozeService.class, MainActivity.this)) {
+                                        log("Starting ForceDozeService");
+                                        Utils.startForceDozeService(MainActivity.this);
+                                    } else {
+                                        log("Service already running");
+                                    }
+                                } else {
+                                    log("Service not enabled");
+                                }
+                            } else {
+                                log("SU permission denied or not available");
+                                toggleForceDozeSwitch.setChecked(false);
+                                toggleForceDozeSwitch.setEnabled(false);
+                                textViewStatus.setText(R.string.service_disabled);
+                                settings.edit().putBoolean("isSuAvailable", false).apply();
+                                showRootBanner();
+                            }
+                        },
+                        e -> {
+                            DialogHelper.dismissSafely(progressDialog);
+                            if (isFinishing() || isDestroyed()) {
+                                return;
+                            }
+                            Log.e(TAG, "Error querying SU: " + e.getMessage());
+                            log("SU permission denied or not available");
+                            toggleForceDozeSwitch.setChecked(false);
+                            toggleForceDozeSwitch.setEnabled(false);
+                            textViewStatus.setText(R.string.service_disabled);
+                            settings.edit().putBoolean("isSuAvailable", false).apply();
+                            showRootBanner();
+                        });
             }
         }
 
-        if (Utils.isLockscreenTimeoutValueTooHigh(getContentResolver())) {
-            if (!ignoreLockscreenTimeout) {
-                coordinatorLayout = (CoordinatorLayout) findViewById(R.id.coordinatorLayout);
-                Snackbar.make(coordinatorLayout, R.string.lockscreen_timeout_snackbar_text, Snackbar.LENGTH_INDEFINITE)
-                        .setAction(R.string.more_info_text, new View.OnClickListener() {
-                            @Override
-                            public void onClick(View view) {
-                                showLockScreenTimeoutInfoDialog();
-                            }
-                        })
-                        .setActionTextColor(Color.RED)
-                        .show();
-            }
+        if (Utils.isLockscreenTimeoutValueTooHigh(getContentResolver()) && !ignoreLockscreenTimeout) {
+            coordinatorLayout = findViewById(R.id.coordinatorLayout);
+            Snackbar.make(coordinatorLayout, R.string.lockscreen_timeout_snackbar_text, Snackbar.LENGTH_INDEFINITE)
+                    .setAction(R.string.more_info_text, view -> showLockScreenTimeoutInfoDialog())
+                    .setActionTextColor(Color.RED)
+                    .show();
         }
     }
 
@@ -361,7 +301,6 @@ public class MainActivity extends AppCompatActivity implements CompoundButton.On
         isDumpPermGranted = Utils.isDumpPermissionGranted(getApplicationContext());
         updateEnableDozeUnsupportedButton();
         updateToggleState();
-        // Show disabled notification if EnforceDoze is disabled
         if (!serviceEnabled) {
             Utils.showDisabledNotification(getApplicationContext());
         }
@@ -377,85 +316,28 @@ public class MainActivity extends AppCompatActivity implements CompoundButton.On
 
     @Override
     public void onSharedPreferenceChanged(SharedPreferences sharedPreferences, String key) {
-        if ("serviceEnabled".equals(key)) {
-            // update UI on main thread
-            runOnUiThread(this::updateToggleState);
-        } else if ("executionMode".equals(key)) {
-            // update UI on main thread
+        if ("serviceEnabled".equals(key) || "executionMode".equals(key)) {
             runOnUiThread(this::updateToggleState);
         }
     }
 
-    final int POST_NOTIF_PERMISSION_REQUEST_CODE =112;
-    final int READ_PHONE_STATE_PERMISSION_REQUEST_CODE =113;
-    public void requestNotificationPermission(){
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                ActivityCompat.requestPermissions(this,
-                        new String[]{"android.permission.POST_NOTIFICATIONS"},
-                        POST_NOTIF_PERMISSION_REQUEST_CODE);
-            }
-        } catch (Exception e){
-            e.printStackTrace();
-        }
-    }
-    public void requestReadPhoneStatePermission(){
-        try {
-            ActivityCompat.requestPermissions(this,
-                    new String[]{Manifest.permission.READ_PHONE_STATE},
-                    READ_PHONE_STATE_PERMISSION_REQUEST_CODE);
-        } catch (Exception e){
-            e.printStackTrace();
+    public void requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS);
         }
     }
 
-    @Override
-    public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-
-        switch (requestCode) {
-            case POST_NOTIF_PERMISSION_REQUEST_CODE:
-                if (grantResults.length > 0 &&
-                        grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-                }  else {
-                    PreferenceManager.getDefaultSharedPreferences(getApplicationContext())
-                            .edit()
-                            .putBoolean("showPersistentNotif", false)
-                            .apply();
-                }
-                if (!Utils.isReadPhoneStatePermissionGranted(this)) {
-                    requestReadPhoneStatePermission();
-                }
-                break;
-
-            case READ_PHONE_STATE_PERMISSION_REQUEST_CODE:
-                if (grantResults.length > 0 &&
-                        grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-                }  else {
-                    PreferenceManager.getDefaultSharedPreferences(getApplicationContext())
-                            .edit()
-                            .putBoolean("showPersistentNotif", false)
-                            .apply();
-                }
-                break;
-
-        }
-
+    public void requestReadPhoneStatePermission() {
+        readPhoneStatePermissionLauncher.launch(Manifest.permission.READ_PHONE_STATE);
     }
 
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        DialogHelper.dismissSafely(progressDialog);
+        LocalEvents.unregister(LocalEvents.ACTION_UPDATE_STATE_FROM_TILE, updateStateFromTileListener);
         if (shizukuHandler != null) {
             shizukuHandler.removePermissionResultListener();
-        }
-        if (rootSession != null) {
-            rootSession.close();
-            rootSession = null;
-        }
-        if (nonRootSession != null) {
-            nonRootSession.close();
-            nonRootSession = null;
         }
     }
 
@@ -478,29 +360,21 @@ public class MainActivity extends AppCompatActivity implements CompoundButton.On
             textViewStatus.setText(R.string.service_inactive);
             log("Service not enabled");
         }
-//        ChangeLog cl = new ChangeLog(this);
-//        if (cl.isFirstRun()) {
-//            cl.getFullLogDialog().show();
-//        } else {
-//            if (showDonateDevDialog) {
-//                showDonateDevDialog();
-//            }
-//        }
     }
 
     private void updateEnableDozeUnsupportedButton() {
         if (btnEnableDozeUnsupported == null) return;
         boolean unsupported = !isDozeEnabledByOEM && !(Utils.isDeviceRunningOnN() && !isSuAvailable);
-        btnEnableDozeUnsupported.setVisibility(unsupported ? android.view.View.VISIBLE : android.view.View.GONE);
+        btnEnableDozeUnsupported.setVisibility(unsupported ? View.VISIBLE : View.GONE);
     }
 
     @Override
-    public void onCheckedChanged(CompoundButton compoundButton, boolean b) {
-        if (b) {
-            editor = settings.edit();
-            editor.putBoolean("serviceEnabled", true);
-            editor.apply();
-            serviceEnabled = true;
+    public void onCheckedChanged(CompoundButton compoundButton, boolean isChecked) {
+        editor = settings.edit();
+        editor.putBoolean("serviceEnabled", isChecked);
+        editor.apply();
+        serviceEnabled = isChecked;
+        if (isChecked) {
             textViewStatus.setText(R.string.service_active);
             if (!Utils.isMyServiceRunning(ForceDozeService.class, MainActivity.this)) {
                 log("Enabling ForceDoze");
@@ -508,16 +382,13 @@ public class MainActivity extends AppCompatActivity implements CompoundButton.On
             }
             showForceDozeActiveDialog();
         } else {
-            editor = settings.edit();
-            editor.putBoolean("serviceEnabled", false);
-            editor.apply();
-            serviceEnabled = false;
             textViewStatus.setText(R.string.service_inactive);
             if (Utils.isMyServiceRunning(ForceDozeService.class, MainActivity.this)) {
                 log("Disabling ForceDoze");
                 Utils.stopForceDozeService(MainActivity.this);
             }
         }
+        updateHeroCard();
 
         if (Utils.isDeviceRunningOnN()) {
             TileService.requestListeningState(this, new ComponentName(this, ForceDozeTileService.class.getName()));
@@ -526,282 +397,114 @@ public class MainActivity extends AppCompatActivity implements CompoundButton.On
 
     public void showDozeTunablesActivity() {
         if (serviceEnabled) {
-            MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(this);
-            builder.setTitle("Warning");
-            builder.setMessage("Modified Doze tunables will be overriden when not using root, as ForceDoze overrides Doze tunables by default in order to put your device immediately into Doze mode.\n\nAre you sure you want to continue?");
-            builder.setPositiveButton(getString(R.string.yes_button_text), new DialogInterface.OnClickListener() {
-                @Override
-                public void onClick(DialogInterface dialogInterface, int i) {
-                    dialogInterface.dismiss();
-//                    toggleForceDozeSwitch.setChecked(false);
-                    startActivity(new Intent(MainActivity.this, DozeTunablesActivity.class));
-                }
-            });
-            builder.setNegativeButton(getString(R.string.no_button_text), new DialogInterface.OnClickListener() {
-                @Override
-                public void onClick(DialogInterface dialogInterface, int i) {
-                    dialogInterface.dismiss();
-                }
-            });
-            builder.show();
+            new MaterialAlertDialogBuilder(this)
+                    .setTitle("Warning")
+                    .setMessage("Modified Doze tunables will be overridden when not using root, as ForceDoze overrides Doze tunables by default in order to put your device immediately into Doze mode.\n\nAre you sure you want to continue?")
+                    .setPositiveButton(getString(R.string.yes_button_text), (dialogInterface, i) -> {
+                        dialogInterface.dismiss();
+                        startActivity(new Intent(MainActivity.this, DozeTunablesActivity.class));
+                    })
+                    .setNegativeButton(getString(R.string.no_button_text), (dialogInterface, i) -> dialogInterface.dismiss())
+                    .show();
         } else {
             startActivity(new Intent(MainActivity.this, DozeTunablesActivity.class));
         }
     }
 
     public void showEnableDozeOnUnsupportedDeviceDialog() {
-        MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(this);
-        builder.setTitle(getString(R.string.doze_unsupported_more_info_title));
-        builder.setMessage(getString(R.string.doze_unsupported_more_info));
-        builder.setPositiveButton(getString(R.string.close_button_text), new DialogInterface.OnClickListener() {
-            @Override
-            public void onClick(DialogInterface dialogInterface, int i) {
-                dialogInterface.dismiss();
-            }
-        });
-        builder.setNegativeButton(getString(R.string.enable_doze_button_text), new DialogInterface.OnClickListener() {
-            @Override
-            public void onClick(DialogInterface dialogInterface, int i) {
-                executeCommand("setprop persist.sys.doze_powersave true");
-                if (Utils.isDeviceRunningOnN() && isSuAvailable) {
-                    executeCommandWithRoot("dumpsys deviceidle disable all");
-                    executeCommandWithRoot("dumpsys deviceidle enable all");
-                } else if (!Utils.isDeviceRunningOnN()) {
-                    executeCommand("dumpsys deviceidle disable");
-                    executeCommand("dumpsys deviceidle enable");
-                }
-                dialogInterface.dismiss();
-            }
-        });
-        builder.show();
+        new MaterialAlertDialogBuilder(this)
+                .setTitle(getString(R.string.doze_unsupported_more_info_title))
+                .setMessage(getString(R.string.doze_unsupported_more_info))
+                .setPositiveButton(getString(R.string.close_button_text), (dialogInterface, i) -> dialogInterface.dismiss())
+                .setNegativeButton(getString(R.string.enable_doze_button_text), (dialogInterface, i) -> {
+                    executeCommand("setprop persist.sys.doze_powersave true");
+                    if (Utils.isDeviceRunningOnN() && isSuAvailable) {
+                        executeCommandWithRoot("dumpsys deviceidle disable all");
+                        executeCommandWithRoot("dumpsys deviceidle enable all");
+                    } else if (!Utils.isDeviceRunningOnN()) {
+                        executeCommand("dumpsys deviceidle disable");
+                        executeCommand("dumpsys deviceidle enable");
+                    }
+                    dialogInterface.dismiss();
+                })
+                .show();
     }
 
     public void showRootWorkaroundInstructions() {
         View customAlertDialogView = LayoutInflater.from(this)
                 .inflate(R.layout.non_root_workaround, null, false);
 
-        MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(this);
-        builder.setTitle(getString(R.string.no_root_workaround_dialog_title));
-        builder.setView(customAlertDialogView);
-        builder.setMessage(getString(R.string.no_root_workaround_dialog_text));
-        builder.setPositiveButton(getString(R.string.okay_button_text), null);
-        customAlertDialogView.findViewById(R.id.copyBtn1).setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                SpannableString command = (SpannableString) ((TextView)customAlertDialogView.findViewById(R.id.commandTxt1)).getText();
-                ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-                ClipData clip = ClipData.newPlainText("Copied text", command);
-                clipboard.setPrimaryClip(clip);
-            }
-        });
-        customAlertDialogView.findViewById(R.id.copyBtn2).setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                SpannableString command = (SpannableString) ((TextView)customAlertDialogView.findViewById(R.id.commandTxt2)).getText();
-                ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-                ClipData clip = ClipData.newPlainText("Copied text", command);
-                clipboard.setPrimaryClip(clip);
-            }
-        });
-        customAlertDialogView.findViewById(R.id.shareBtn1).setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                SpannableString command = (SpannableString) ((TextView)customAlertDialogView.findViewById(R.id.commandTxt1)).getText();
-                Intent sendIntent = new Intent();
-                sendIntent.setAction(Intent.ACTION_SEND);
-                sendIntent.putExtra(Intent.EXTRA_TEXT, command);
-                sendIntent.setType("text/plain");
-                startActivity(sendIntent);
-            }
-        });
-        customAlertDialogView.findViewById(R.id.shareBtn2).setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                SpannableString command = (SpannableString) ((TextView)customAlertDialogView.findViewById(R.id.commandTxt2)).getText();
-                Intent sendIntent = new Intent();
-                sendIntent.setAction(Intent.ACTION_SEND);
-                sendIntent.putExtra(Intent.EXTRA_TEXT, command);
-                sendIntent.setType("text/plain");
-                startActivity(sendIntent);
-            }
-        });
-//        builder.setNeutralButton(getString(R.string.copy_command_button_text), new DialogInterface.OnClickListener() {
-//            @Override
-//            public void onClick(DialogInterface dialogInterface, int i) {
-//                dialogInterface.dismiss();
-//                ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-//                ClipData clip = ClipData.newPlainText("Copied text", command);
-//                clipboard.setPrimaryClip(clip);
-//
-//            }
-//        });
-//        builder.setNegativeButton(getString(R.string.share_command_button_text), new DialogInterface.OnClickListener() {
-//            @Override
-//            public void onClick(DialogInterface dialogInterface, int i) {
-//                dialogInterface.dismiss();
-//                Intent sendIntent = new Intent();
-//                sendIntent.setAction(Intent.ACTION_SEND);
-//                sendIntent.putExtra(Intent.EXTRA_TEXT, command);
-//                sendIntent.setType("text/plain");
-//                startActivity(sendIntent);
-//
-//            }
-//        });
+        MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(this)
+                .setTitle(getString(R.string.no_root_workaround_dialog_title))
+                .setView(customAlertDialogView)
+                .setMessage(getString(R.string.no_root_workaround_dialog_text))
+                .setPositiveButton(getString(R.string.okay_button_text), null);
+
+        customAlertDialogView.findViewById(R.id.copyBtn1).setOnClickListener(v ->
+                copyTextToClipboard(((TextView) customAlertDialogView.findViewById(R.id.commandTxt1)).getText()));
+        customAlertDialogView.findViewById(R.id.copyBtn2).setOnClickListener(v ->
+                copyTextToClipboard(((TextView) customAlertDialogView.findViewById(R.id.commandTxt2)).getText()));
+        customAlertDialogView.findViewById(R.id.shareBtn1).setOnClickListener(v ->
+                shareCommandText(((TextView) customAlertDialogView.findViewById(R.id.commandTxt1)).getText()));
+        customAlertDialogView.findViewById(R.id.shareBtn2).setOnClickListener(v ->
+                shareCommandText(((TextView) customAlertDialogView.findViewById(R.id.commandTxt2)).getText()));
+
         builder.show();
+    }
+
+    private void copyTextToClipboard(CharSequence command) {
+        ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (clipboard != null) {
+            clipboard.setPrimaryClip(ClipData.newPlainText("Copied text", command));
+        }
+    }
+
+    private void shareCommandText(CharSequence command) {
+        Intent sendIntent = new Intent(Intent.ACTION_SEND);
+        sendIntent.putExtra(Intent.EXTRA_TEXT, command);
+        sendIntent.setType("text/plain");
+        startActivity(sendIntent);
     }
 
     public void showLockScreenTimeoutInfoDialog() {
-        String lockscreenTimeout = Float.toHexString(Utils.getLockscreenTimeoutValue(getContentResolver()));
-        if (Float.valueOf(lockscreenTimeout) < 1.0f) {
-            lockscreenTimeout = Float.toString(Float.valueOf(lockscreenTimeout) * 60.0f) + " seconds & 0";
-        }
-        MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(this);
-        builder.setTitle(getString(R.string.lockscreen_timeout_dialog_title));
-        builder.setMessage(getString(R.string.lockscreen_timeout_dialog_text_p1) + lockscreenTimeout + getString(R.string.lockscreen_timeout_dialog_text_p2) +
-                getString(R.string.lockscreen_timeout_dialog_text_p3) + lockscreenTimeout + getString(R.string.lockscreen_timeout_dialog_text_p4) +
-                getString(R.string.lockscreen_timeout_dialog_text_p5) + lockscreenTimeout + getString(R.string.lockscreen_timeout_dialog_text_p6));
-        builder.setPositiveButton(getString(R.string.okay_button_text), null);
-        builder.setNegativeButton(getString(R.string.open_security_settings_button_text), new DialogInterface.OnClickListener() {
-            @Override
-            public void onClick(DialogInterface dialogInterface, int i) {
-                dialogInterface.dismiss();
-                Intent securitySettingsIntent = new Intent(android.provider.Settings.ACTION_SECURITY_SETTINGS);
-                startActivity(securitySettingsIntent);
-
-            }
-        });
-        builder.show();
+        float timeoutMinutes = Utils.getLockscreenTimeoutValue(getContentResolver());
+        String lockscreenTimeout = timeoutMinutes < 1.0f
+                ? (timeoutMinutes * 60.0f) + " seconds & 0"
+                : Float.toString(timeoutMinutes);
+        new MaterialAlertDialogBuilder(this)
+                .setTitle(getString(R.string.lockscreen_timeout_dialog_title))
+                .setMessage(getString(R.string.lockscreen_timeout_dialog_text_p1) + lockscreenTimeout + getString(R.string.lockscreen_timeout_dialog_text_p2) +
+                        getString(R.string.lockscreen_timeout_dialog_text_p3) + lockscreenTimeout + getString(R.string.lockscreen_timeout_dialog_text_p4) +
+                        getString(R.string.lockscreen_timeout_dialog_text_p5) + lockscreenTimeout + getString(R.string.lockscreen_timeout_dialog_text_p6))
+                .setPositiveButton(getString(R.string.okay_button_text), null)
+                .setNegativeButton(getString(R.string.open_security_settings_button_text), (dialogInterface, i) -> {
+                    dialogInterface.dismiss();
+                    startActivity(new Intent(Settings.ACTION_SECURITY_SETTINGS));
+                })
+                .show();
     }
 
     public void showMoreInfoDialog() {
-        MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(this);
-        builder.setTitle(getString(R.string.more_info_text));
-        builder.setMessage(getString(R.string.how_doze_works_dialog_text));
-        builder.setPositiveButton(getString(R.string.okay_button_text), (dialogInterface, i) -> dialogInterface.dismiss());
-        builder.show();
+        new MaterialAlertDialogBuilder(this)
+                .setTitle(getString(R.string.more_info_text))
+                .setMessage(getString(R.string.how_doze_works_dialog_text))
+                .setPositiveButton(getString(R.string.okay_button_text), (dialogInterface, i) -> dialogInterface.dismiss())
+                .show();
     }
 
     public void showForceDozeActiveDialog() {
-        MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(this);
-        builder.setTitle(getString(R.string.forcedoze_active_dialog_title));
-        builder.setMessage(getString(R.string.forcedoze_active_dialog_text));
-        builder.setPositiveButton(getString(R.string.okay_button_text), (dialogInterface, i) -> dialogInterface.dismiss());
-        builder.show();
-    }
-
-//    public void showDonateDevDialog() {
-//        MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(this);
-//        builder.setTitle(getString(R.string.donate_dialog_title));
-//        builder.setMessage(getString(R.string.donate_dialog_text));
-//        builder.setPositiveButton(getString(R.string.donate_dialog_button_text), new DialogInterface.OnClickListener() {
-//            @Override
-//            public void onClick(DialogInterface dialogInterface, int i) {
-//                editor = settings.edit();
-//                editor.putBoolean("showDonateDevDialog2", false);
-//                editor.apply();
-//                dialogInterface.dismiss();
-//                openDonatePage();
-//            }
-//        });
-//        builder.setNegativeButton(getString(R.string.close_button_text), new DialogInterface.OnClickListener() {
-//            @Override
-//            public void onClick(DialogInterface dialogInterface, int i) {
-//                editor = settings.edit();
-//                editor.putBoolean("showDonateDevDialog2", false);
-//                editor.apply();
-//                dialogInterface.dismiss();
-//            }
-//        });
-//        builder.show();
-//    }
-
-
-
-    private final Shell.OnShellOpenResultListener mOpenListener = new Shell.OnShellOpenResultListener() {
-        @Override
-        public void onOpenResult(boolean success, int reason) {
-            mLastExitCode = reason;
-            synchronized (mCallbackThread) {
-                mCommandRunning = false;
-                mCallbackThread.notifyAll();
-            }
-        }
-
-    };
-
-//    private final Shell.OnCommandLineListener mStdoutListener = new Shell.OnCommandLineListener() {
-//
-//        @Override
-//        public void onSTDOUT(@NonNull String line) {
-//            log(line);
-//        }
-//
-//        @Override
-//        public void onSTDERR(@NonNull String line) {
-//            Log.e(TAG, line);
-//        }
-//
-//        @Override
-//        public void onCommandResult(int commandCode, int exitCode) {
-//            mLastExitCode = exitCode;
-//            synchronized (mCallbackThread) {
-//                mCommandRunning = false;
-//                mCallbackThread.notifyAll();
-//            }
-//        }
-//    };
-
-    private final StreamGobbler.OnLineListener mStderrListener = new StreamGobbler.OnLineListener() {
-        @Override
-        public void onLine(String line) {
-            log(line);
-        }
-    };
-
-    private void waitForCommandFinished() {
-        synchronized (mCallbackThread) {
-            while (mCommandRunning) {
-                try {
-                    mCallbackThread.wait();
-                } catch (Exception e)  {
-                    if (e instanceof InterruptedException) {
-                        log("InterruptedException occurred while waiting for command to finish");
-                        e.printStackTrace();
-                    } else if (e instanceof NullPointerException) {
-                        log("NPE occurred while waiting for command to finish");
-                        e.printStackTrace();
-                    }
-                }
-            }
-        }
-
-        if (mLastExitCode == Shell.OnCommandResultListener.WATCHDOG_EXIT || mLastExitCode == Shell.OnCommandResultListener.SHELL_DIED) {
-            dispose();
-        }
-    }
-
-    public synchronized void dispose() {
-        if (rootSession == null) {
-            return;
-        }
-
-        try {
-            rootSession.close();
-        } catch (Exception ignored) {
-        }
-        rootSession = null;
-
-        mCallbackThread.quit();
-        mCallbackThread = null;
+        new MaterialAlertDialogBuilder(this)
+                .setTitle(getString(R.string.forcedoze_active_dialog_title))
+                .setMessage(getString(R.string.forcedoze_active_dialog_text))
+                .setPositiveButton(getString(R.string.okay_button_text), (dialogInterface, i) -> dialogInterface.dismiss())
+                .show();
     }
 
     public void executeCommand(final String command) {
         boolean useShizuku = Utils.isShizukuMode(getApplicationContext());
-        
         if (useShizuku && isShizukuAvailable) {
-            shizukuHandler.executeCommand(command, (commandCode, exitCode, stdout, stderr) -> {
-                printShellOutput(stdout);
-            }, true);
+            shizukuHandler.executeCommand(command, (commandCode, exitCode, stdout, stderr) ->
+                    printShellOutput(stdout), true);
         } else if (isSuAvailable) {
             executeCommandWithRoot(command);
         } else {
@@ -810,70 +513,13 @@ public class MainActivity extends AppCompatActivity implements CompoundButton.On
     }
 
     public void executeCommandWithRoot(final String command) {
-        AsyncTask.execute(new Runnable() {
-            @Override
-            public void run() {
-                if (rootSession != null) {
-                    rootSession.addCommand(command, 0, new Shell.OnCommandResultListener() {
-                        @Override
-                        public void onCommandResult(int commandCode, int exitCode, List<String> output) {
-                            printShellOutput(output);
-                        }
-                    });
-                } else {
-                    rootSession = new Shell.Builder().
-                            useSU().
-                            setWatchdogTimeout(5).
-                            setMinimalLogging(true).
-                            open((success, reason) -> {
-                                if (reason != Shell.OnShellOpenResultListener.SHELL_RUNNING) {
-                                    log("Error opening root shell: exitCode " + reason);
-                                } else {
-                                    rootSession.addCommand(command, 0, new Shell.OnCommandResultListener() {
-                                        @Override
-                                        public void onCommandResult(int commandCode, int exitCode, List<String> output) {
-                                            printShellOutput(output);
-                                        }
-                                    });
-                                }
-                            });
-                }
-            }
-        });
+        ShellHelper.runRootAsync(getApplicationContext(), command, (exitCode, stdout, stderr) ->
+                printShellOutput(stdout));
     }
 
     public void executeCommandWithoutRoot(final String command) {
-        AsyncTask.execute(new Runnable() {
-            @Override
-            public void run() {
-                if (nonRootSession != null) {
-                    nonRootSession.addCommand(command, 0, new Shell.OnCommandResultListener() {
-                        @Override
-                        public void onCommandResult(int commandCode, int exitCode, List<String> output) {
-                            printShellOutput(output);
-                        }
-                    });
-                } else {
-                    nonRootSession = new Shell.Builder().
-                            useSH().
-                            setWatchdogTimeout(5).
-                            setMinimalLogging(true).
-                            open((success, reason) -> {
-                                if (reason != Shell.OnShellOpenResultListener.SHELL_RUNNING) {
-                                        log("Error opening shell: exitCode " + reason);
-                                    } else {
-                                        nonRootSession.addCommand(command, 0, new Shell.OnCommandResultListener2() {
-                                            @Override
-                                            public void onCommandResult(int commandCode, int exitCode, @NonNull List<String> STDOUT, @NonNull List<String> STDERR) {
-                                                printShellOutput(STDOUT);
-                                            }
-                                        });
-                                    }
-                                }
-                            );
-                }
-            }
-        });
+        ShellHelper.runNonRootAsync(getApplicationContext(), command, (exitCode, stdout, stderr) ->
+                printShellOutput(stdout));
     }
 
     public void printShellOutput(List<String> output) {
@@ -881,14 +527,6 @@ public class MainActivity extends AppCompatActivity implements CompoundButton.On
             for (String s : output) {
                 log(s);
             }
-        }
-    }
-
-    class UpdateForceDozeEnabledState extends BroadcastReceiver {
-        @Override
-        public void onReceive(Context context, Intent intent) {
-            log("User toggled the QuickTile, now updating the state in app");
-            toggleForceDozeSwitch.setChecked(intent.getBooleanExtra("isActive", false));
         }
     }
 }
