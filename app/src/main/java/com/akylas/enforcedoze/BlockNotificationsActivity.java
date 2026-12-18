@@ -74,8 +74,9 @@ public class BlockNotificationsActivity extends AppCompatActivity {
             }
 
             @Override
+            @SuppressWarnings("deprecation")
             public void onSwiped(@NonNull RecyclerView.ViewHolder viewHolder, int swipeDir) {
-                int pos = viewHolder.getBindingAdapterPosition();
+                int pos = viewHolder.getAdapterPosition();
                 if (pos != RecyclerView.NO_POSITION && pos < listData.size()) {
                     verifyAndRemovePackage(listData.get(pos).getAppPackageName());
                 }
