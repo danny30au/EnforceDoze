@@ -290,6 +290,7 @@ public class Utils {
         return ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED;
     }
 
+    @SuppressWarnings("deprecation")
     public static boolean isUsageStatsPermissionGranted(Context context) {
         AppOpsManager appOps = (AppOpsManager) context.getSystemService(Context.APP_OPS_SERVICE);
         if (appOps == null) {
