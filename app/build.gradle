@@ -8,21 +8,21 @@ plugins {
 android {
     namespace "com.akylas.enforcedoze"
     def useExternalSigning = project.hasProperty('useExternalSigning')
-    compileSdk 36
+    compileSdk 37
 
     buildFeatures {
         buildConfig = true
     }
 
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
+        sourceCompatibility = JavaVersion.VERSION_24
+        targetCompatibility = JavaVersion.VERSION_24
     }
 
     defaultConfig {
         applicationId "com.akylas.enforcedoze"
-        minSdk 23
-        targetSdk 36
+        minSdk 37
+        targetSdk 37
         versionCode 88
         versionName "1.10.4"
         signingConfig signingConfigs.debug
@@ -61,7 +61,7 @@ android {
 
 kotlin {
     compilerOptions {
-        jvmTarget.set(JvmTarget.JVM_17)
+        jvmTarget.set(JvmTarget.JVM_24)
     }
 }
 
