@@ -25,6 +25,8 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
 
 public class BlockAppsActivity extends AppCompatActivity {
 
@@ -32,9 +34,7 @@ public class BlockAppsActivity extends AppCompatActivity {
     RecyclerView recyclerView;
     SharedPreferences sharedPreferences;
     AppsAdapter blockDozeApps;
-    ArrayList<String> blockedPackages;
-    ArrayList<AppsItem> listData;
-    boolean isSuAvailable = false;
+    Set<String> blockedPackages;
     AlertDialog progressDialog = null;
 
     private final ActivityResultLauncher<Intent> packageChooserLauncher =
@@ -65,41 +65,39 @@ public class BlockAppsActivity extends AppCompatActivity {
         recyclerView = findViewById(R.id.recycler_view);
         recyclerView.setLayoutManager(new LinearLayoutManager(this));
         recyclerView.setHasFixedSize(true);
-        ItemTouchHelper.SimpleCallback simpleItemTouchCallback = new ItemTouchHelper.SimpleCallback(0, ItemTouchHelper.LEFT | ItemTouchHelper.RIGHT) {
-            @Override
-            public boolean onMove(@NonNull RecyclerView recyclerView,
-                                  @NonNull RecyclerView.ViewHolder viewHolder,
-                                  @NonNull RecyclerView.ViewHolder target) {
-                return false;
-            }
+        ItemTouchHelper.SimpleCallback simpleItemTouchCallback =
+                new ItemTouchHelper.SimpleCallback(0, ItemTouchHelper.LEFT | ItemTouchHelper.RIGHT) {
+                    @Override
+                    public boolean onMove(@NonNull RecyclerView recyclerView,
+                                          @NonNull RecyclerView.ViewHolder viewHolder,
+                                          @NonNull RecyclerView.ViewHolder target) {
+                        return false;
+                    }
 
-            @Override
-            @SuppressWarnings("deprecation")
-            public void onSwiped(@NonNull RecyclerView.ViewHolder viewHolder, int swipeDir) {
-                int pos = viewHolder.getAdapterPosition();
-                if (pos != RecyclerView.NO_POSITION && pos < listData.size()) {
-                    verifyAndRemovePackage(listData.get(pos).getAppPackageName());
-                }
-            }
-        };
+                    @Override
+                    public void onSwiped(@NonNull RecyclerView.ViewHolder viewHolder, int swipeDir) {
+                        int pos = viewHolder.getBindingAdapterPosition();
+                        if (pos != RecyclerView.NO_POSITION && pos < blockDozeApps.getItemCount()) {
+                            verifyAndRemovePackage(blockDozeApps.getCurrentList().get(pos).appPackageName());
+                        }
+                    }
+                };
         new ItemTouchHelper(simpleItemTouchCallback).attachToRecyclerView(recyclerView);
 
-        blockedPackages = new ArrayList<>();
-        listData = new ArrayList<>();
+        blockedPackages = new LinkedHashSet<>();
         sharedPreferences = PreferenceManager.getDefaultSharedPreferences(this);
-        blockDozeApps = new AppsAdapter(this, listData);
+        blockDozeApps = new AppsAdapter();
         recyclerView.setAdapter(blockDozeApps);
-        isSuAvailable = sharedPreferences.getBoolean("isSuAvailable", false);
         loadPackagesFromBlockList();
     }
 
     @Override
     protected void onDestroy() {
-        super.onDestroy();
         DialogHelper.dismissSafely(progressDialog);
         if (Utils.isMyServiceRunning(ForceDozeService.class, this)) {
             LocalEvents.send(LocalEvents.ACTION_RELOAD_APP_BLOCKLIST);
         }
+        super.onDestroy();
     }
 
     @Override
@@ -138,33 +136,36 @@ public class BlockAppsActivity extends AppCompatActivity {
                 R.string.please_wait_text,
                 R.string.loading_blocked_packages);
 
+        final PackageManager pm = getPackageManager();
+        final String systemLabel = getString(R.string.system_package);
         AppExecutors.runAsync(
-                () -> new ArrayList<>(new LinkedHashSet<>(
-                        sharedPreferences.getStringSet("dozeAppBlockList", new LinkedHashSet<>()))),
-                result -> {
+                () -> {
+                    Set<String> stored = new LinkedHashSet<>(
+                            sharedPreferences.getStringSet("dozeAppBlockList", new LinkedHashSet<>()));
+                    List<AppsItem> items = new ArrayList<>(stored.size());
+                    for (String pkg : stored) {
+                        String label;
+                        try {
+                            label = pm.getApplicationLabel(
+                                    pm.getApplicationInfo(pkg, PackageManager.GET_META_DATA)).toString();
+                        } catch (PackageManager.NameNotFoundException e) {
+                            label = systemLabel;
+                        }
+                        items.add(new AppsItem(label, pkg));
+                    }
+                    return items;
+                },
+                items -> {
                     DialogHelper.dismissSafely(progressDialog);
                     if (isFinishing() || isDestroyed()) {
                         return;
                     }
-                    listData.clear();
                     blockedPackages.clear();
-                    if (result != null) {
-                        PackageManager pm = getPackageManager();
-                        for (String r : result) {
-                            AppsItem appItem = new AppsItem();
-                            appItem.setAppPackageName(r);
-                            blockedPackages.add(r);
-                            try {
-                                appItem.setAppName(pm.getApplicationLabel(
-                                        pm.getApplicationInfo(r, PackageManager.GET_META_DATA)).toString());
-                            } catch (PackageManager.NameNotFoundException e) {
-                                appItem.setAppName("System package");
-                            }
-                            listData.add(appItem);
-                        }
+                    for (AppsItem item : items) {
+                        blockedPackages.add(item.appPackageName());
                     }
-                    blockDozeApps.notifyDataSetChanged();
-                    log("Blocked packages: " + listData.size() + " packages in total");
+                    blockDozeApps.submitList(items);
+                    log("Blocked packages: " + items.size() + " packages in total");
                 },
                 e -> {
                     DialogHelper.dismissSafely(progressDialog);
@@ -191,10 +192,15 @@ public class BlockAppsActivity extends AppCompatActivity {
     }
 
     public void verifyAndAddPackage(String packageName) {
-        if (blockedPackages.contains(packageName)) {
+        String trimmed = packageName != null ? packageName.trim() : "";
+        if (!Utils.isValidPackageName(trimmed)) {
+            displayDialog(getString(R.string.error_text), getString(R.string.invalid_package_name_error));
+            return;
+        }
+        if (blockedPackages.contains(trimmed)) {
             displayDialog(getString(R.string.info_text), getString(R.string.app_already_in_blocklist));
         } else {
-            modifyBlockList(packageName, false);
+            modifyBlockList(trimmed, false);
             loadPackagesFromBlockList();
         }
     }

@@ -31,6 +31,7 @@
                 android:id="@+id/shareBtn1"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:contentDescription="@string/share_command_content_description"
                 app:icon="@drawable/share_variant"
                 android:layout_gravity="center_vertical" />
 
@@ -39,6 +40,7 @@
                 android:id="@+id/copyBtn1"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:contentDescription="@string/copy_command_content_description"
                 app:icon="@drawable/content_copy"
                 android:layout_gravity="center_vertical" />
         </LinearLayout>
@@ -64,6 +66,7 @@
                 android:id="@+id/shareBtn2"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:contentDescription="@string/share_command_content_description"
                 app:icon="@drawable/share_variant"
                 android:layout_gravity="center_vertical" />
 
@@ -72,6 +75,7 @@
                 android:id="@+id/copyBtn2"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:contentDescription="@string/copy_command_content_description"
                 app:icon="@drawable/content_copy"
                 android:layout_gravity="center_vertical" />
         </LinearLayout>

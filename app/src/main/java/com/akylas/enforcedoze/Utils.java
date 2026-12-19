@@ -15,6 +15,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.content.res.Resources;
+import android.location.LocationManager;
 import android.media.AudioManager;
 import android.net.Uri;
 import android.net.wifi.WifiManager;
@@ -26,6 +27,8 @@ import android.service.quicksettings.TileService;
 import android.telephony.TelephonyManager;
 import android.util.Log;
 
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.browser.customtabs.CustomTabColorSchemeParams;
 import androidx.browser.customtabs.CustomTabsIntent;
 import androidx.core.app.NotificationCompat;
@@ -34,13 +37,21 @@ import androidx.preference.PreferenceManager;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
-import java.text.SimpleDateFormat;
+import java.time.Instant;
+import java.time.LocalTime;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
-import java.util.Calendar;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
 import static android.content.Context.BATTERY_SERVICE;
 import static androidx.preference.PreferenceManager.getDefaultSharedPreferences;
@@ -52,19 +63,53 @@ public class Utils {
     public static final String ACTION_CUSTOM_DOZE_PERIOD_BOUNDARY = "com.akylas.enforcedoze.ACTION_CUSTOM_DOZE_PERIOD_BOUNDARY";
     private static final int CUSTOM_DOZE_PERIOD_REQUEST_CODE = 9012;
 
-    static boolean disableLogcat = false;
-    static Context applicationContext;
+    private static final Pattern PACKAGE_NAME_PATTERN =
+            Pattern.compile("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z0-9_]+)+$");
+
+    private static final Set<String> UPDATABLE_SETTINGS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+            "ignoreIfHotspot",
+            "turnOffDataInDoze",
+            "turnOffWiFiInDoze",
+            "ignoreLockscreenTimeout",
+            "dozeEnterDelay",
+            "autoRotateAndBrightnessFix",
+            "disableMotionSensors",
+            "disableWhenCharging",
+            "showPersistentNotif",
+            "useNonRootSensorWorkaround"
+    )));
+
+    private static final Map<String, String> LEGACY_SETTING_ALIASES;
 
     static {
-        init();
+        Map<String, String> aliases = new HashMap<>();
+        aliases.put("enableSensors", "disableMotionSensors");
+        aliases.put("useAutoRotateAndBrightnessFix", "autoRotateAndBrightnessFix");
+        LEGACY_SETTING_ALIASES = Collections.unmodifiableMap(aliases);
     }
 
-    private static void init() {
-        applicationContext = MyApplication.getAppContext();
-        if (applicationContext != null) {
-            LocalEvents.register(LocalEvents.ACTION_RELOAD_SETTINGS, intent -> reloadSettings());
-            disableLogcat = getDefaultSharedPreferences(applicationContext).getBoolean("disableLogcat", false);
-        }
+    private static final DateTimeFormatter DATE_TIME_FORMATTER =
+            DateTimeFormatter.ofPattern("dd MMMM yyyy HH:mm:ss", Locale.getDefault());
+
+    private static volatile Method wifiApStateMethod;
+    private static volatile boolean wifiApStateMethodResolved = false;
+
+    static volatile boolean disableLogcat = false;
+    static volatile Context applicationContext;
+
+    private Utils() {
+    }
+
+    public static void init(@NonNull Context context) {
+        applicationContext = context.getApplicationContext();
+        LocalEvents.register(LocalEvents.ACTION_RELOAD_SETTINGS, intent -> reloadSettings());
+        disableLogcat = getDefaultSharedPreferences(applicationContext).getBoolean("disableLogcat", false);
+    }
+
+    public static boolean isValidPackageName(@Nullable String packageName) {
+        return packageName != null
+                && packageName.length() <= 255
+                && PACKAGE_NAME_PATTERN.matcher(packageName).matches();
     }
 
     public static void startForceDozeService(Context context) {
@@ -87,10 +132,8 @@ public class Utils {
             } else {
                 ContextCompat.startForegroundService(context, serviceIntent);
             }
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            ContextCompat.startForegroundService(context, serviceIntent);
         } else {
-            context.startService(serviceIntent);
+            ContextCompat.startForegroundService(context, serviceIntent);
         }
 
         hideDisabledNotification(context);
@@ -161,18 +204,11 @@ public class Utils {
             return true;
         }
 
-        int now = getCurrentMinuteOfDay();
+        LocalTime nowTime = LocalTime.now();
+        int nowMinute = nowTime.getHour() * 60 + nowTime.getMinute();
         for (String period : customDozePeriods) {
-            int[] parsedPeriod = parseCustomDozePeriod(period);
-            if (parsedPeriod == null) {
-                continue;
-            }
-
-            int start = parsedPeriod[0];
-            int end = parsedPeriod[1];
-            if (start < end && now >= start && now < end) {
-                return true;
-            } else if (start > end && (now >= start || now < end)) {
+            CustomDozePeriod parsed = CustomDozePeriod.parse(period);
+            if (parsed != null && parsed.containsMinute(nowMinute)) {
                 return true;
             }
         }
@@ -190,85 +226,44 @@ public class Utils {
     }
 
     private static Set<String> getCustomDozePeriods(Context context) {
-        return PreferenceManager.getDefaultSharedPreferences(context)
-                .getStringSet("customDozePeriods", new LinkedHashSet<>());
+        Set<String> stored = PreferenceManager.getDefaultSharedPreferences(context)
+                .getStringSet("customDozePeriods", null);
+        return stored != null ? new LinkedHashSet<>(stored) : new LinkedHashSet<>();
     }
 
     private static long getMillisUntilNextCustomDozePeriodBoundary(Context context) {
-        Calendar now = Calendar.getInstance();
-        long nowMillis = now.getTimeInMillis();
+        ZonedDateTime now = ZonedDateTime.now();
+        long nowMillis = now.toInstant().toEpochMilli();
         long nextBoundaryMillis = Long.MAX_VALUE;
 
         for (String period : getCustomDozePeriods(context)) {
-            int[] parsedPeriod = parseCustomDozePeriod(period);
-            if (parsedPeriod == null) {
+            CustomDozePeriod parsed = CustomDozePeriod.parse(period);
+            if (parsed == null) {
                 continue;
             }
-            nextBoundaryMillis = Math.min(nextBoundaryMillis, getNextBoundaryMillis(now, parsedPeriod[0]));
-            nextBoundaryMillis = Math.min(nextBoundaryMillis, getNextBoundaryMillis(now, parsedPeriod[1]));
+            nextBoundaryMillis = Math.min(nextBoundaryMillis, getNextBoundaryMillis(now, parsed.startMinute()));
+            nextBoundaryMillis = Math.min(nextBoundaryMillis, getNextBoundaryMillis(now, parsed.endMinute()));
         }
 
         if (nextBoundaryMillis == Long.MAX_VALUE) {
             return -1;
         }
-        return Math.max(1000, nextBoundaryMillis - nowMillis);
+        return Math.max(1000L, nextBoundaryMillis - nowMillis);
     }
 
-    private static long getNextBoundaryMillis(Calendar now, int minuteOfDay) {
-        Calendar boundary = (Calendar) now.clone();
-        boundary.set(Calendar.HOUR_OF_DAY, minuteOfDay / 60);
-        boundary.set(Calendar.MINUTE, minuteOfDay % 60);
-        boundary.set(Calendar.SECOND, 0);
-        boundary.set(Calendar.MILLISECOND, 0);
-        if (!boundary.after(now)) {
-            boundary.add(Calendar.DAY_OF_YEAR, 1);
+    private static long getNextBoundaryMillis(ZonedDateTime now, int minuteOfDay) {
+        ZonedDateTime boundary = now.withHour(minuteOfDay / 60)
+                .withMinute(minuteOfDay % 60)
+                .withSecond(0)
+                .withNano(0);
+        if (!boundary.isAfter(now)) {
+            boundary = boundary.plusDays(1);
         }
-        return boundary.getTimeInMillis();
-    }
-
-    private static int getCurrentMinuteOfDay() {
-        Calendar calendar = Calendar.getInstance();
-        return calendar.get(Calendar.HOUR_OF_DAY) * 60 + calendar.get(Calendar.MINUTE);
-    }
-
-    private static int[] parseCustomDozePeriod(String period) {
-        if (period == null) {
-            return null;
-        }
-        String[] parts = period.split("-");
-        if (parts.length != 2) {
-            return null;
-        }
-        int start = parseCustomDozeTime(parts[0]);
-        int end = parseCustomDozeTime(parts[1]);
-        if (start < 0 || end < 0 || start == end) {
-            return null;
-        }
-        return new int[]{start, end};
-    }
-
-    private static int parseCustomDozeTime(String time) {
-        String[] parts = time.split(":");
-        if (parts.length != 2) {
-            return -1;
-        }
-        try {
-            int hour = Integer.parseInt(parts[0]);
-            int minute = Integer.parseInt(parts[1]);
-            if (hour < 0 || hour > 23 || minute < 0 || minute > 59) {
-                return -1;
-            }
-            return hour * 60 + minute;
-        } catch (NumberFormatException e) {
-            return -1;
-        }
+        return boundary.toInstant().toEpochMilli();
     }
 
     public static boolean isMyServiceRunning(Class<?> serviceClass, Context context) {
-        if (ForceDozeService.class.equals(serviceClass)) {
-            return ForceDozeService.isRunning();
-        }
-        return false;
+        return ForceDozeService.class.equals(serviceClass) && ForceDozeService.isRunning();
     }
 
     public static boolean isWriteSettingsPermissionGranted(Context context) {
@@ -331,10 +326,7 @@ public class Utils {
     }
 
     public static String getDateCurrentTimeZone(long timestamp) {
-        Calendar cal = Calendar.getInstance();
-        cal.setTimeInMillis(timestamp);
-        SimpleDateFormat dateFormat = new SimpleDateFormat("dd MMMM yyyy HH:mm:ss", Locale.getDefault());
-        return dateFormat.format(cal.getTime());
+        return DATE_TIME_FORMATTER.withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(timestamp));
     }
 
     public static int getBatteryLevel(Context context) {
@@ -348,11 +340,11 @@ public class Utils {
     }
 
     public static boolean isDeviceRunningOnN() {
-        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.N;
+        return true;
     }
 
     public static int diffInMins(long start, long end) {
-        return (int) ((end - start) / 1000) / 60;
+        return (int) TimeUnit.MILLISECONDS.toMinutes(end - start);
     }
 
     public static String timeSpentString(long start, long end) {
@@ -429,7 +421,7 @@ public class Utils {
         return wifi != null && wifi.isWifiEnabled();
     }
 
-    public static boolean isBatterSaverEnabled(ContentResolver contentResolver) {
+    public static boolean isBatterySaverEnabled(ContentResolver contentResolver) {
         return Settings.Global.getInt(contentResolver, "low_power", 0) >= 1;
     }
 
@@ -443,6 +435,12 @@ public class Utils {
 
     @SuppressWarnings("deprecation")
     public static boolean isLocationEnabled(ContentResolver contentResolver) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && applicationContext != null) {
+            LocationManager lm = (LocationManager) applicationContext.getSystemService(Context.LOCATION_SERVICE);
+            if (lm != null) {
+                return lm.isLocationEnabled();
+            }
+        }
         return Settings.Secure.getInt(contentResolver,
                 Settings.Secure.LOCATION_MODE, Settings.Secure.LOCATION_MODE_OFF) != Settings.Secure.LOCATION_MODE_OFF;
     }
@@ -453,8 +451,16 @@ public class Utils {
             return false;
         }
         try {
-            Method method = wifi.getClass().getDeclaredMethod("getWifiApState");
-            method.setAccessible(true);
+            if (!wifiApStateMethodResolved) {
+                wifiApStateMethodResolved = true;
+                Method m = wifi.getClass().getDeclaredMethod("getWifiApState");
+                m.setAccessible(true);
+                wifiApStateMethod = m;
+            }
+            Method method = wifiApStateMethod;
+            if (method == null) {
+                return false;
+            }
             Integer actualState = (Integer) method.invoke(wifi);
             return actualState != null && (actualState == 12 || actualState == 13);
         } catch (NoSuchMethodException | IllegalAccessException | InvocationTargetException e) {
@@ -470,13 +476,16 @@ public class Utils {
         return ((Settings.Secure.getInt(contentResolver, "lock_screen_lock_after_timeout", 5000) / 1000f) / 60f);
     }
 
-    public static boolean doesSettingExist(String settingName) {
-        String[] updatableSettings = {
-                "ignoreIfHotspot", "turnOffDataInDoze", "turnOffWiFiInDoze", "ignoreLockscreenTimeout",
-                "dozeEnterDelay", "useAutoRotateAndBrightnessFix", "enableSensors", "disableWhenCharging",
-                "showPersistentNotif", "useNonRootSensorWorkaround"
-        };
-        return Arrays.asList(updatableSettings).contains(settingName);
+    public static String resolveSettingKey(@Nullable String settingName) {
+        if (settingName == null) {
+            return null;
+        }
+        return LEGACY_SETTING_ALIASES.getOrDefault(settingName, settingName);
+    }
+
+    public static boolean doesSettingExist(@Nullable String settingName) {
+        String resolved = resolveSettingKey(settingName);
+        return resolved != null && UPDATABLE_SETTINGS.contains(resolved);
     }
 
     public static void updateSettingBool(Context context, String settingName, boolean settingValue) {
@@ -502,8 +511,9 @@ public class Utils {
     }
 
     public static void reloadSettings() {
-        if (applicationContext != null) {
-            disableLogcat = getDefaultSharedPreferences(applicationContext).getBoolean("disableLogcat", false);
+        Context ctx = applicationContext;
+        if (ctx != null) {
+            disableLogcat = getDefaultSharedPreferences(ctx).getBoolean("disableLogcat", false);
         }
     }
 
@@ -526,15 +536,13 @@ public class Utils {
             return;
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            NotificationChannel channel = notificationManager.getNotificationChannel(CHANNEL_DISABLED);
-            if (channel == null) {
-                CharSequence name = context.getString(R.string.notification_channel_disabled_name);
-                String description = context.getString(R.string.notification_channel_disabled_description);
-                channel = new NotificationChannel(CHANNEL_DISABLED, name, NotificationManager.IMPORTANCE_LOW);
-                channel.setDescription(description);
-                notificationManager.createNotificationChannel(channel);
-            }
+        NotificationChannel channel = notificationManager.getNotificationChannel(CHANNEL_DISABLED);
+        if (channel == null) {
+            CharSequence name = context.getString(R.string.notification_channel_disabled_name);
+            String description = context.getString(R.string.notification_channel_disabled_description);
+            channel = new NotificationChannel(CHANNEL_DISABLED, name, NotificationManager.IMPORTANCE_LOW);
+            channel.setDescription(description);
+            notificationManager.createNotificationChannel(channel);
         }
 
         Intent enableIntent = new Intent(context, EnableForceDozeService.class);
@@ -567,14 +575,12 @@ public class Utils {
     }
 
     public static void updateTileState(Context context) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            try {
-                TileService.requestListeningState(
-                        context,
-                        new ComponentName(context, ForceDozeTileService.class));
-            } catch (Exception e) {
-                Log.e("Utils", "Failed to update tile state: " + e.getMessage());
-            }
+        try {
+            TileService.requestListeningState(
+                    context,
+                    new ComponentName(context, ForceDozeTileService.class));
+        } catch (Exception e) {
+            Log.e("Utils", "Failed to update tile state: " + e.getMessage());
         }
     }
 
@@ -585,39 +591,31 @@ public class Utils {
 
     public static void grantPermissionsViaShizuku(Context context) {
         ShizukuHandler shizukuHandler = ShizukuHandler.getInstance(context);
+        String packageName = context.getPackageName();
         if (!isDumpPermissionGranted(context)) {
-            logToLogcat("Utils", "Granting android.permission.DUMP to com.akylas.enforcedoze via Shizuku");
-            shizukuHandler.executeCommand("pm grant com.akylas.enforcedoze android.permission.DUMP",
-                    (commandCode, exitCode, stdout, stderr) -> {
-                        if (exitCode == 0) {
-                            logToLogcat("Utils", "DUMP permission granted successfully");
-                        } else {
-                            Log.e("Utils", "Failed to grant DUMP permission");
-                        }
-                    }, true);
+            grantPermissionViaShizuku(shizukuHandler, packageName, Manifest.permission.DUMP);
         }
         if (!isReadPhoneStatePermissionGranted(context)) {
-            logToLogcat("Utils", "Granting android.permission.READ_PHONE_STATE to com.akylas.enforcedoze via Shizuku");
-            shizukuHandler.executeCommand("pm grant com.akylas.enforcedoze android.permission.READ_PHONE_STATE",
-                    (commandCode, exitCode, stdout, stderr) -> {
-                        if (exitCode == 0) {
-                            logToLogcat("Utils", "READ_PHONE_STATE permission granted successfully");
-                        } else {
-                            Log.e("Utils", "Failed to grant READ_PHONE_STATE permission");
-                        }
-                    }, true);
+            grantPermissionViaShizuku(shizukuHandler, packageName, Manifest.permission.READ_PHONE_STATE);
         }
-        if (!isSecureSettingsPermissionGranted(context) && isDeviceRunningOnN()) {
-            logToLogcat("Utils", "Granting android.permission.WRITE_SECURE_SETTINGS to com.akylas.enforcedoze via Shizuku");
-            shizukuHandler.executeCommand("pm grant com.akylas.enforcedoze android.permission.WRITE_SECURE_SETTINGS",
-                    (commandCode, exitCode, stdout, stderr) -> {
-                        if (exitCode == 0) {
-                            logToLogcat("Utils", "WRITE_SECURE_SETTINGS permission granted successfully");
-                        } else {
-                            Log.e("Utils", "Failed to grant WRITE_SECURE_SETTINGS permission");
-                        }
-                    }, true);
+        if (!isSecureSettingsPermissionGranted(context)) {
+            grantPermissionViaShizuku(shizukuHandler, packageName, Manifest.permission.WRITE_SECURE_SETTINGS);
         }
+    }
+
+    private static void grantPermissionViaShizuku(
+            @NonNull ShizukuHandler shizukuHandler,
+            @NonNull String packageName,
+            @NonNull String permission) {
+        logToLogcat("Utils", "Granting " + permission + " to " + packageName + " via Shizuku");
+        shizukuHandler.executeCommand("pm grant " + packageName + " " + permission,
+                (commandCode, exitCode, stdout, stderr) -> {
+                    if (exitCode == 0) {
+                        logToLogcat("Utils", permission + " granted successfully");
+                    } else {
+                        Log.e("Utils", "Failed to grant " + permission);
+                    }
+                }, true);
     }
 
     public static void openUrl(Activity activity, String url) {

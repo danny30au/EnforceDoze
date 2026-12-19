@@ -32,30 +32,28 @@ class NotificationService : NotificationListenerService() {
 
     fun getPlayingPackageName(callback: (String?) -> Unit?) {
         try {
-            val notifications = getNotifications().filter {
-                it.notification.category == Notification.CATEGORY_TRANSPORT ||
-                    it.notification.category == Notification.CATEGORY_SERVICE
-            }
-            val notification = notifications.findLast { sbn ->
-                BundleCompat.getParcelable(
-                    sbn.notification.extras,
-                    Notification.EXTRA_MEDIA_SESSION,
-                    MediaSession.Token::class.java
-                ) != null
-            }
-            if (notification != null) {
-                val token = BundleCompat.getParcelable(
-                    notification.notification.extras,
-                    Notification.EXTRA_MEDIA_SESSION,
-                    MediaSession.Token::class.java
-                )
-                if (token != null) {
-                    val controller = MediaController(this, token)
-                    val state = controller.playbackState?.state
-                    if (state == PlaybackState.STATE_PLAYING) {
-                        callback(notification.packageName)
-                        return
-                    }
+            val match = getNotifications()
+                .asReversed()
+                .asSequence()
+                .filter {
+                    it.notification.category == Notification.CATEGORY_TRANSPORT ||
+                        it.notification.category == Notification.CATEGORY_SERVICE
+                }
+                .firstNotNullOfOrNull { sbn ->
+                    val token = BundleCompat.getParcelable(
+                        sbn.notification.extras,
+                        Notification.EXTRA_MEDIA_SESSION,
+                        MediaSession.Token::class.java
+                    )
+                    if (token != null) sbn to token else null
+                }
+
+            if (match != null) {
+                val (notification, token) = match
+                val controller = MediaController(this, token)
+                if (controller.playbackState?.state == PlaybackState.STATE_PLAYING) {
+                    callback(notification.packageName)
+                    return
                 }
             }
             callback(null)
@@ -70,6 +68,7 @@ class NotificationService : NotificationListenerService() {
     }
 
     companion object {
+        @Volatile
         private var instance: WeakReference<NotificationService>? = null
 
         @JvmStatic

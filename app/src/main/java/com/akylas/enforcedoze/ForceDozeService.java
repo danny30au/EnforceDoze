@@ -13,7 +13,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
-import android.content.pm.PackageInfo;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.net.wifi.WifiManager;
@@ -34,22 +34,17 @@ import androidx.core.app.ServiceCompat;
 import androidx.core.content.ContextCompat;
 import androidx.preference.PreferenceManager;
 
-import com.topjohnwu.superuser.Shell;
-
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Objects;
 import java.util.Set;
-import java.util.SortedMap;
-import java.util.Timer;
-import java.util.TimerTask;
-import java.util.TreeMap;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -62,6 +57,8 @@ public class ForceDozeService extends Service {
     private static final String CHANNEL_TIPS = "CHANNEL_TIPS";
     private static final String CHANNEL_SILENT = "CHANNEL_SILENT";
     private static final int PERSISTENT_NOTIF_ID = 1234;
+    private static final long TEMP_WAKELOCK_TIMEOUT_MS = 10 * 60 * 1000L;
+    private static final long SENSOR_TOGGLE_DELAY_MS = 2000L;
     private static final String TAG = "ForceDozeService";
     private static final Pattern FOCUSED_APP_PATTERN = Pattern.compile("\\{[a-z0-9]+\\s[a-z0-9]+\\s(.*)\\/");
 
@@ -71,8 +68,15 @@ public class ForceDozeService extends Service {
         return RUNNING.get();
     }
 
-    boolean isSuAvailable = false;
-    boolean isShizukuAvailable = false;
+    private static volatile String cachedDataTransactionCode;
+    private static volatile boolean dataTransactionCodeResolved = false;
+    private static volatile int cachedNotificationTransactionCode = -1;
+    private static volatile boolean notificationTransactionCodeResolved = false;
+
+    private final Object wakeLockLock = new Object();
+
+    volatile boolean isSuAvailable = false;
+    volatile boolean isShizukuAvailable = false;
     ShizukuHandler shizukuHandler;
     boolean disableWhenCharging = true;
     boolean disableMotionSensors = true;
@@ -91,7 +95,7 @@ public class ForceDozeService extends Service {
     boolean turnOffDataInDoze = false;
     boolean whitelistMusicAppNetwork = false;
     boolean whitelistCurrentApp = false;
-    boolean wasBatterSaverOn = false;
+    boolean wasBatterySaverOn = false;
     boolean wasWiFiTurnedOn = false;
     boolean wasMobileDataTurnedOn = false;
     boolean wasAirplaneOn = false;
@@ -102,24 +106,30 @@ public class ForceDozeService extends Service {
     boolean disableStats = false;
     boolean disableLogcat = false;
     int dozeEnterDelay = 0;
-    Timer enterDozeTimer;
-    Timer disableSensorsTimer;
-    Timer enableSensorsTimer;
+
+    private ScheduledFuture<?> enterDozeFuture;
+    private ScheduledFuture<?> disableSensorsFuture;
+    private ScheduledFuture<?> enableSensorsFuture;
+    private ScheduledFuture<?> updateNotifFuture;
+
     DozeReceiver localDozeReceiver;
     NotificationCompat.Builder mStatsBuilder;
     PowerManager pm;
     PowerManager.WakeLock tempWakeLock;
-    Set<String> dozeUsageData;
-    Set<String> dozeNotificationBlocklist;
-    Set<String> dozeAppBlocklist;
-    String sensorWhitelistPackage = "";
+    final Set<String> dozeUsageData = Collections.synchronizedSet(new LinkedHashSet<>());
+    volatile Set<String> dozeNotificationBlocklist = Collections.emptySet();
+    volatile Set<String> dozeAppBlocklist = Collections.emptySet();
+    volatile String sensorWhitelistPackage = "";
     volatile String state = "";
-    Long timeEnterDoze = 0L;
-    Long timeExitDoze = 0L;
-    String lastScreenOff = "Unknown";
-    int lastDozeEnterBatteryLife = 0;
-    int lastDozeExitBatteryLife = 0;
-    String lastKnownState = "null";
+    volatile long timeEnterDoze = 0L;
+    volatile long timeExitDoze = 0L;
+    volatile String lastScreenOff = "Unknown";
+    volatile int lastDozeEnterBatteryLife = 0;
+    volatile int lastDozeExitBatteryLife = 0;
+    volatile String lastKnownState = "null";
+
+    private final ShizukuHandler.OnAvailabilityChangeListener shizukuAvailabilityListener =
+            available -> isShizukuAvailable = available;
 
     private final LocalEvents.Listener reloadSettingsListener = intent -> {
         log("User changed a setting, loading new settings into service");
@@ -175,34 +185,32 @@ public class ForceDozeService extends Service {
         super.onCreate();
         RUNNING.set(true);
         localDozeReceiver = new DozeReceiver();
-        enterDozeTimer = new Timer();
-        enableSensorsTimer = new Timer();
-        disableSensorsTimer = new Timer();
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            CharSequence statsName = getString(R.string.notification_channel_stats_name);
-            String statsDescription = getString(R.string.notification_channel_stats_description);
-            NotificationChannel statsChannel = new NotificationChannel(CHANNEL_STATS, statsName, NotificationManager.IMPORTANCE_MIN);
-            statsChannel.setDescription(statsDescription);
+        NotificationChannel statsChannel = new NotificationChannel(
+                CHANNEL_STATS,
+                getString(R.string.notification_channel_stats_name),
+                NotificationManager.IMPORTANCE_MIN);
+        statsChannel.setDescription(getString(R.string.notification_channel_stats_description));
 
-            CharSequence tipsName = getString(R.string.notification_channel_tips_name);
-            String tipsDescription = getString(R.string.notification_channel_tips_description);
-            NotificationChannel tipsChannel = new NotificationChannel(CHANNEL_TIPS, tipsName, NotificationManager.IMPORTANCE_DEFAULT);
-            tipsChannel.setDescription(tipsDescription);
+        NotificationChannel tipsChannel = new NotificationChannel(
+                CHANNEL_TIPS,
+                getString(R.string.notification_channel_tips_name),
+                NotificationManager.IMPORTANCE_DEFAULT);
+        tipsChannel.setDescription(getString(R.string.notification_channel_tips_description));
 
-            CharSequence silentName = getString(R.string.notification_channel_silent_name);
-            String silentDescription = getString(R.string.notification_channel_silent_description);
-            NotificationChannel silentChannel = new NotificationChannel(CHANNEL_SILENT, silentName, NotificationManager.IMPORTANCE_MIN);
-            silentChannel.setDescription(silentDescription);
-            silentChannel.setSound(null, null);
-            silentChannel.setShowBadge(false);
+        NotificationChannel silentChannel = new NotificationChannel(
+                CHANNEL_SILENT,
+                getString(R.string.notification_channel_silent_name),
+                NotificationManager.IMPORTANCE_MIN);
+        silentChannel.setDescription(getString(R.string.notification_channel_silent_description));
+        silentChannel.setSound(null, null);
+        silentChannel.setShowBadge(false);
 
-            NotificationManager notificationManager = getSystemService(NotificationManager.class);
-            if (notificationManager != null) {
-                notificationManager.createNotificationChannel(statsChannel);
-                notificationManager.createNotificationChannel(tipsChannel);
-                notificationManager.createNotificationChannel(silentChannel);
-            }
+        NotificationManager notificationManager = getSystemService(NotificationManager.class);
+        if (notificationManager != null) {
+            notificationManager.createNotificationChannel(statsChannel);
+            notificationManager.createNotificationChannel(tipsChannel);
+            notificationManager.createNotificationChannel(silentChannel);
         }
 
         mStatsBuilder = new NotificationCompat.Builder(this, CHANNEL_STATS);
@@ -212,10 +220,9 @@ public class ForceDozeService extends Service {
         filter.addAction(Intent.ACTION_SCREEN_OFF);
         filter.addAction(Intent.ACTION_USER_PRESENT);
         filter.addAction(Intent.ACTION_POWER_CONNECTED);
+        filter.addAction(Intent.ACTION_AIRPLANE_MODE_CHANGED);
         filter.addAction(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED);
-        if (Utils.isDeviceRunningOnN()) {
-            filter.addAction("android.os.action.LIGHT_DEVICE_IDLE_MODE_CHANGED");
-        }
+        filter.addAction("android.os.action.LIGHT_DEVICE_IDLE_MODE_CHANGED");
 
         LocalEvents.register(LocalEvents.ACTION_RELOAD_SETTINGS, reloadSettingsListener);
         LocalEvents.register(LocalEvents.ACTION_RELOAD_NOTIFICATION_BLOCKLIST, reloadNotificationBlocklistListener);
@@ -224,64 +231,29 @@ public class ForceDozeService extends Service {
         ContextCompat.registerReceiver(this, localDozeReceiver, filter, ContextCompat.RECEIVER_EXPORTED);
 
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(getApplicationContext());
-        turnOffDataInDoze = prefs.getBoolean("turnOffDataInDoze", false);
-        ignoreIfHotspot = prefs.getBoolean("ignoreIfHotspot", true);
-        turnOffWiFiInDoze = prefs.getBoolean("turnOffWiFiInDoze", false);
-        turnOffAllSensorsInDoze = prefs.getBoolean("turnOffAllSensorsInDoze", false);
-        turnOffBiometricsInDoze = prefs.getBoolean("turnOffBiometricsInDoze", false);
-        turnOnBatterySaverInDoze = prefs.getBoolean("turnOnBatterySaverInDoze", false);
-        turnOnAirplaneInDoze = prefs.getBoolean("turnOnAirplaneInDoze", false);
-        turnOffBluetoothInDoze = prefs.getBoolean("turnOffBluetoothInDoze", false);
-        turnOffGPSInDoze = prefs.getBoolean("turnOffGPSInDoze", false);
-        whitelistMusicAppNetwork = prefs.getBoolean("whitelistMusicAppNetwork", false);
-        whitelistCurrentApp = prefs.getBoolean("whitelistCurrentApp", false);
-        ignoreLockscreenTimeout = prefs.getBoolean("ignoreLockscreenTimeout", true);
-        waitForUnlock = prefs.getBoolean("waitForUnlock", false);
-        dozeEnterDelay = prefs.getInt("dozeEnterDelay", 0);
-        useAutoRotateAndBrightnessFix = prefs.getBoolean("autoRotateAndBrightnessFix", false);
-        sensorWhitelistPackage = prefs.getString("sensorWhitelistPackage", "");
-        disableMotionSensors = prefs.getBoolean("disableMotionSensors", true);
-        disableStats = prefs.getBoolean("disableStats", false);
-        disableLogcat = prefs.getBoolean("disableLogcat", false);
-        disableWhenCharging = prefs.getBoolean("disableWhenCharging", true);
+        loadPreferences(prefs);
         isSuAvailable = prefs.getBoolean("isSuAvailable", false);
-        showPersistentNotif = prefs.getBoolean("showPersistentNotif", false);
-        dozeUsageData = new LinkedHashSet<>(prefs.getStringSet("dozeUsageDataAdvanced", new LinkedHashSet<>()));
-        dozeNotificationBlocklist = new LinkedHashSet<>(prefs.getStringSet("notificationBlockList", new LinkedHashSet<>()));
-        dozeAppBlocklist = new LinkedHashSet<>(prefs.getStringSet("dozeAppBlockList", new LinkedHashSet<>()));
+        dozeNotificationBlocklist = new LinkedHashSet<>(prefs.getStringSet("notificationBlockList", Collections.emptySet()));
+        dozeAppBlocklist = new LinkedHashSet<>(prefs.getStringSet("dozeAppBlockList", Collections.emptySet()));
 
         shizukuHandler = ShizukuHandler.getInstance(getApplicationContext());
         boolean useShizuku = Utils.isShizukuMode(getApplicationContext());
         isShizukuAvailable = false;
         if (useShizuku) {
             shizukuHandler.checkShizukuAvailability();
-            shizukuHandler.setOnAvailibilityChangeListener(value -> isShizukuAvailable = value);
+            shizukuHandler.addAvailabilityChangeListener(shizukuAvailabilityListener);
             isShizukuAvailable = shizukuHandler.isShizukuAvailable();
             log("Shizuku mode enabled, available: " + isShizukuAvailable);
         }
 
         if (!Utils.isDumpPermissionGranted(getApplicationContext())) {
-            if (isShizukuAvailable) {
-                grantDumpPermissionViaShizuku();
-            } else if (isSuAvailable) {
-                grantDumpPermission();
-            }
+            grantPermission("android.permission.DUMP");
         }
-
-        if (Utils.isDeviceRunningOnN() && !Utils.isSecureSettingsPermissionGranted(getApplicationContext())) {
-            if (isShizukuAvailable) {
-                grantSecureSettingsPermissionViaShizuku();
-            } else if (isSuAvailable) {
-                grantSecureSettingsPermission();
-            }
+        if (!Utils.isSecureSettingsPermissionGranted(getApplicationContext())) {
+            grantPermission("android.permission.WRITE_SECURE_SETTINGS");
         }
-
         if (!Utils.isReadPhoneStatePermissionGranted(getApplicationContext())) {
-            if (isShizukuAvailable) {
-                grantReadPhoneStatePermissionViaShizuku();
-            } else if (isSuAvailable) {
-                grantReadPhoneStatePermission();
-            }
+            grantPermission("android.permission.READ_PHONE_STATE");
         }
 
         if (useShizuku && isShizukuAvailable) {
@@ -301,6 +273,34 @@ public class ForceDozeService extends Service {
         }
     }
 
+    private void loadPreferences(@NonNull SharedPreferences prefs) {
+        turnOffDataInDoze = prefs.getBoolean("turnOffDataInDoze", false);
+        ignoreIfHotspot = prefs.getBoolean("ignoreIfHotspot", true);
+        turnOffWiFiInDoze = prefs.getBoolean("turnOffWiFiInDoze", false);
+        turnOffAllSensorsInDoze = prefs.getBoolean("turnOffAllSensorsInDoze", false);
+        turnOffBiometricsInDoze = prefs.getBoolean("turnOffBiometricsInDoze", false);
+        turnOnBatterySaverInDoze = prefs.getBoolean("turnOnBatterySaverInDoze", false);
+        turnOnAirplaneInDoze = prefs.getBoolean("turnOnAirplaneInDoze", false);
+        turnOffBluetoothInDoze = prefs.getBoolean("turnOffBluetoothInDoze", false);
+        turnOffGPSInDoze = prefs.getBoolean("turnOffGPSInDoze", false);
+        whitelistMusicAppNetwork = prefs.getBoolean("whitelistMusicAppNetwork", false);
+        whitelistCurrentApp = prefs.getBoolean("whitelistCurrentApp", false);
+        ignoreLockscreenTimeout = prefs.getBoolean("ignoreLockscreenTimeout", true);
+        waitForUnlock = prefs.getBoolean("waitForUnlock", false);
+        dozeEnterDelay = prefs.getInt("dozeEnterDelay", 0);
+        useAutoRotateAndBrightnessFix = prefs.getBoolean("autoRotateAndBrightnessFix", false);
+        sensorWhitelistPackage = prefs.getString("sensorWhitelistPackage", "");
+        disableMotionSensors = prefs.getBoolean("disableMotionSensors", true);
+        disableStats = prefs.getBoolean("disableStats", false);
+        disableLogcat = prefs.getBoolean("disableLogcat", false);
+        disableWhenCharging = prefs.getBoolean("disableWhenCharging", true);
+        showPersistentNotif = prefs.getBoolean("showPersistentNotif", false);
+        synchronized (dozeUsageData) {
+            dozeUsageData.clear();
+            dozeUsageData.addAll(prefs.getStringSet("dozeUsageDataAdvanced", Collections.emptySet()));
+        }
+    }
+
     @Override
     public IBinder onBind(Intent intent) {
         throw new UnsupportedOperationException("Not yet implemented");
@@ -308,7 +308,6 @@ public class ForceDozeService extends Service {
 
     @Override
     public void onDestroy() {
-        super.onDestroy();
         RUNNING.set(false);
         log("Stopping service and enabling sensors");
         try {
@@ -320,19 +319,15 @@ public class ForceDozeService extends Service {
         LocalEvents.unregister(LocalEvents.ACTION_RELOAD_NOTIFICATION_BLOCKLIST, reloadNotificationBlocklistListener);
         LocalEvents.unregister(LocalEvents.ACTION_RELOAD_APP_BLOCKLIST, reloadAppsBlocklistListener);
         LocalEvents.unregister(RequestIgnoreBatteryActivity.ACTION_IGNORE_RESULT, ignoreBatteryResultListener);
+        if (shizukuHandler != null) {
+            shizukuHandler.removeAvailabilityChangeListener(shizukuAvailabilityListener);
+        }
 
-        if (enterDozeTimer != null) {
-            enterDozeTimer.cancel();
-        }
-        if (disableSensorsTimer != null) {
-            disableSensorsTimer.cancel();
-        }
-        if (enableSensorsTimer != null) {
-            enableSensorsTimer.cancel();
-        }
-        if (tempWakeLock != null && tempWakeLock.isHeld()) {
-            tempWakeLock.release();
-        }
+        enterDozeFuture = cancelFuture(enterDozeFuture);
+        disableSensorsFuture = cancelFuture(disableSensorsFuture);
+        enableSensorsFuture = cancelFuture(enableSensorsFuture);
+        updateNotifFuture = cancelFuture(updateNotifFuture);
+        releaseTempWakeLock();
 
         if (disableMotionSensors) {
             executeCommand("dumpsys sensorservice enable");
@@ -342,25 +337,14 @@ public class ForceDozeService extends Service {
             Utils.showDisabledNotification(getApplicationContext());
         }
         Utils.updateTileState(getApplicationContext());
+        super.onDestroy();
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         super.onStartCommand(intent, flags, startId);
         log("Service has now started");
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            if (showPersistentNotif) {
-                showPersistentNotification();
-            } else {
-                showSilentNotification();
-            }
-        } else {
-            if (showPersistentNotif) {
-                showPersistentNotification();
-            } else {
-                hidePersistentNotification();
-            }
-        }
+        updateForegroundNotification();
         addSelfToDozeWhitelist();
         enterDoze(this);
         lastKnownState = getDeviceIdleState();
@@ -369,142 +353,65 @@ public class ForceDozeService extends Service {
         return START_STICKY;
     }
 
-    public void reloadSettings() {
-        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(getApplicationContext());
-        log("EnforceDoze settings reloaded ----------------------------------");
-        dozeUsageData = new LinkedHashSet<>(prefs.getStringSet("dozeUsageDataAdvanced", new LinkedHashSet<>()));
-        log("dozeUsageData: Total Entries -> " + dozeUsageData.size());
-        turnOffDataInDoze = prefs.getBoolean("turnOffDataInDoze", false);
-        log("turnOffDataInDoze: " + turnOffDataInDoze);
-        ignoreIfHotspot = prefs.getBoolean("ignoreIfHotspot", true);
-        log("ignoreIfHotspot: " + ignoreIfHotspot);
-        turnOffWiFiInDoze = prefs.getBoolean("turnOffWiFiInDoze", false);
-        log("turnOffWiFiInDoze: " + turnOffWiFiInDoze);
-        turnOffAllSensorsInDoze = prefs.getBoolean("turnOffAllSensorsInDoze", false);
-        log("turnOffAllSensorsInDoze: " + turnOffAllSensorsInDoze);
-        turnOffBiometricsInDoze = prefs.getBoolean("turnOffBiometricsInDoze", false);
-        log("turnOffBiometricsInDoze: " + turnOffBiometricsInDoze);
-        turnOnBatterySaverInDoze = prefs.getBoolean("turnOnBatterySaverInDoze", false);
-        log("turnOnBatterySaverInDoze: " + turnOnBatterySaverInDoze);
-        turnOnAirplaneInDoze = prefs.getBoolean("turnOnAirplaneInDoze", false);
-        log("turnOnAirplaneInDoze: " + turnOnAirplaneInDoze);
-        turnOffBluetoothInDoze = prefs.getBoolean("turnOffBluetoothInDoze", false);
-        log("turnOffBluetoothInDoze: " + turnOffBluetoothInDoze);
-        turnOffGPSInDoze = prefs.getBoolean("turnOffGPSInDoze", false);
-        log("turnOffGPSInDoze: " + turnOffGPSInDoze);
-        whitelistMusicAppNetwork = prefs.getBoolean("whitelistMusicAppNetwork", false);
-        log("whitelistMusicAppNetwork: " + whitelistMusicAppNetwork);
-        whitelistCurrentApp = prefs.getBoolean("whitelistCurrentApp", false);
-        log("whitelistCurrentApp: " + whitelistCurrentApp);
-        ignoreLockscreenTimeout = prefs.getBoolean("ignoreLockscreenTimeout", true);
-        log("ignoreLockscreenTimeout: " + ignoreLockscreenTimeout);
-        waitForUnlock = prefs.getBoolean("waitForUnlock", false);
-        log("waitForUnlock: " + waitForUnlock);
-        dozeEnterDelay = prefs.getInt("dozeEnterDelay", 0);
-        log("dozeEnterDelay: " + dozeEnterDelay);
-        useAutoRotateAndBrightnessFix = prefs.getBoolean("autoRotateAndBrightnessFix", false);
-        log("useAutoRotateAndBrightnessFix: " + useAutoRotateAndBrightnessFix);
-        sensorWhitelistPackage = prefs.getString("sensorWhitelistPackage", "");
-        log("sensorWhitelistPackage: " + sensorWhitelistPackage);
-        disableMotionSensors = prefs.getBoolean("disableMotionSensors", true);
-        log("disableMotionSensors: " + disableMotionSensors);
-        disableStats = prefs.getBoolean("disableStats", false);
-        log("disableStats: " + disableStats);
-        disableLogcat = prefs.getBoolean("disableLogcat", false);
-        log("disableLogcat: " + disableLogcat);
-        disableWhenCharging = prefs.getBoolean("disableWhenCharging", true);
-        log("disableWhenCharging: " + disableWhenCharging);
-        showPersistentNotif = prefs.getBoolean("showPersistentNotif", false);
-        log("showPersistentNotif: " + showPersistentNotif);
-        log("EnforceDoze settings reloaded ----------------------------------");
+    private void updateForegroundNotification() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             if (showPersistentNotif) {
                 showPersistentNotification();
             } else {
                 showSilentNotification();
             }
+        } else if (showPersistentNotif) {
+            showPersistentNotification();
         } else {
-            if (showPersistentNotif) {
-                showPersistentNotification();
-            } else {
-                hidePersistentNotification();
-            }
+            hidePersistentNotification();
         }
     }
 
-    public void reloadNotificationBlockList() {
-        log("Notification blocklist reloaded ----------------------------------");
+    public void reloadSettings() {
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(getApplicationContext());
-        dozeNotificationBlocklist = new LinkedHashSet<>(prefs.getStringSet("notificationBlockList", new LinkedHashSet<>()));
-        log("notificationBlockList: " + dozeNotificationBlocklist.size() + " items");
-        log("Notification blocklist reloaded ----------------------------------");
+        loadPreferences(prefs);
+        log("EnforceDoze settings reloaded (dozeUsageData=" + dozeUsageData.size() + ")");
+        updateForegroundNotification();
+    }
+
+    public void reloadNotificationBlockList() {
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(getApplicationContext());
+        dozeNotificationBlocklist = new LinkedHashSet<>(prefs.getStringSet("notificationBlockList", Collections.emptySet()));
+        log("notificationBlockList reloaded: " + dozeNotificationBlocklist.size() + " items");
     }
 
     public void reloadAppsBlockList() {
-        log("Apps blocklist reloaded ----------------------------------");
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(getApplicationContext());
-        dozeAppBlocklist = new LinkedHashSet<>(prefs.getStringSet("dozeAppBlockList", new LinkedHashSet<>()));
-        log("dozeAppBlockList: " + dozeAppBlocklist.size() + " items");
-        log("Apps blocklist reloaded ----------------------------------");
+        dozeAppBlocklist = new LinkedHashSet<>(prefs.getStringSet("dozeAppBlockList", Collections.emptySet()));
+        log("dozeAppBlockList reloaded: " + dozeAppBlocklist.size() + " items");
     }
 
-    public void grantDumpPermission() {
-        log("Granting android.permission.DUMP to com.akylas.enforcedoze");
-        executeCommandWithRoot("pm grant com.akylas.enforcedoze android.permission.DUMP");
-    }
-
-    public void grantDumpPermissionViaShizuku() {
-        log("Granting android.permission.DUMP to com.akylas.enforcedoze via Shizuku");
-        shizukuHandler.executeCommand("pm grant com.akylas.enforcedoze android.permission.DUMP",
-                (commandCode, exitCode, stdout, stderr) -> {
-                    if (exitCode == 0) {
-                        log("DUMP permission granted successfully");
-                    }
-                }, true);
-    }
-
-    public void grantSecureSettingsPermission() {
-        log("Granting android.permission.WRITE_SECURE_SETTINGS to com.akylas.enforcedoze");
-        executeCommandWithRoot("pm grant com.akylas.enforcedoze android.permission.WRITE_SECURE_SETTINGS");
-    }
-
-    public void grantSecureSettingsPermissionViaShizuku() {
-        log("Granting android.permission.WRITE_SECURE_SETTINGS to com.akylas.enforcedoze via Shizuku");
-        shizukuHandler.executeCommand("pm grant com.akylas.enforcedoze android.permission.WRITE_SECURE_SETTINGS",
-                (commandCode, exitCode, stdout, stderr) -> {
-                    if (exitCode == 0) {
-                        log("WRITE_SECURE_SETTINGS permission granted successfully");
-                    }
-                }, true);
-    }
-
-    public void grantReadPhoneStatePermission() {
-        log("Granting android.permission.READ_PHONE_STATE to com.akylas.enforcedoze");
-        executeCommandWithRoot("pm grant com.akylas.enforcedoze android.permission.READ_PHONE_STATE");
-    }
-
-    public void grantReadPhoneStatePermissionViaShizuku() {
-        log("Granting android.permission.READ_PHONE_STATE to com.akylas.enforcedoze via Shizuku");
-        shizukuHandler.executeCommand("pm grant com.akylas.enforcedoze android.permission.READ_PHONE_STATE",
-                (commandCode, exitCode, stdout, stderr) -> {
-                    if (exitCode == 0) {
-                        log("READ_PHONE_STATE permission granted successfully");
-                    }
-                }, true);
+    private void grantPermission(@NonNull String permission) {
+        if (!isShizukuAvailable && !isSuAvailable) {
+            return;
+        }
+        String pkg = getPackageName();
+        String cmd = "pm grant " + pkg + " " + permission;
+        log("Granting " + permission + " to " + pkg);
+        if (isShizukuAvailable) {
+            shizukuHandler.executeCommand(cmd, (commandCode, exitCode, stdout, stderr) -> {
+                if (exitCode == 0) {
+                    log(permission + " granted successfully");
+                }
+            }, true);
+        } else {
+            executeCommandWithRoot(cmd);
+        }
     }
 
     public void addSelfToDozeWhitelist() {
         log("Checking self-whitelist capability....");
-        log("Nougat: " + Utils.isDeviceRunningOnN());
         log("SU available: " + isSuAvailable);
         String packageName = getPackageName();
         if (pm != null && !pm.isIgnoringBatteryOptimizations(packageName)) {
-            if (!Utils.isDeviceRunningOnN()) {
+            if (isSuAvailable || isShizukuAvailable) {
                 log("Adding service to Doze whitelist for stability");
-                executeCommand("dumpsys deviceidle whitelist +com.akylas.enforcedoze");
-            } else if (isSuAvailable || isShizukuAvailable) {
-                log("Adding service to Doze whitelist for stability");
-                executeCommandWithRoot("dumpsys deviceidle whitelist +com.akylas.enforcedoze");
+                executeCommandWithRoot("dumpsys deviceidle whitelist +" + packageName);
             } else {
                 log("Requesting user to disable battery optimizations via system dialog...");
                 try {
@@ -538,40 +445,29 @@ public class ForceDozeService extends Service {
     }
 
     public void applyDoze() {
-        if (Utils.isDeviceRunningOnN()) {
-            if (isSuAvailable || isShizukuAvailable) {
-                executeCommandWithRoot("dumpsys deviceidle force-idle deep");
-            } else {
-                DozeTunableHandler handler = DozeTunableHandler.getInstance();
-                log("Unrooted device, putting custom values in device_idle_constants...");
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                    ArrayList<String> commands = handler.getCommandsList();
-                    for (String cmd : commands) {
-                        executeCommand(cmd);
-                    }
-                } else {
-                    Settings.Global.putString(getContentResolver(), "device_idle_constants", handler.getTunableString());
-                }
-            }
+        if (isSuAvailable || isShizukuAvailable) {
+            executeCommandWithRoot("dumpsys deviceidle force-idle deep");
         } else {
-            executeCommand("dumpsys deviceidle force-idle");
+            DozeTunableHandler handler = DozeTunableHandler.getInstance();
+            log("Unrooted device, putting custom values in device_idle_constants...");
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                ShellHelper.runNonRootBatchAsync(getApplicationContext(), handler.getCommandsList(), null);
+            } else {
+                Settings.Global.putString(getContentResolver(), "device_idle_constants", handler.getTunableString());
+            }
         }
     }
 
     public void leaveDoze() {
-        if (Utils.isDeviceRunningOnN()) {
-            if (isSuAvailable || isShizukuAvailable) {
-                executeCommandWithRoot("dumpsys deviceidle unforce");
-            } else {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                    executeCommand("device_config reset trusted_defaults device_idle");
-                    executeCommand("dumpsys deviceidle step");
-                } else {
-                    Settings.Global.putString(getContentResolver(), "device_idle_constants", null);
-                }
-            }
+        if (isSuAvailable || isShizukuAvailable) {
+            executeCommandWithRoot("dumpsys deviceidle unforce");
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ShellHelper.runNonRootBatchAsync(
+                    getApplicationContext(),
+                    Arrays.asList("device_config reset trusted_defaults device_idle", "dumpsys deviceidle step"),
+                    null);
         } else {
-            executeCommand("dumpsys deviceidle step");
+            Settings.Global.putString(getContentResolver(), "device_idle_constants", null);
         }
     }
 
@@ -583,10 +479,8 @@ public class ForceDozeService extends Service {
         if (!getDeviceIdleState().equals("IDLE") || !lastKnownState.equals("IDLE")) {
             if (!Utils.isScreenOn(context)) {
                 lastKnownState = "IDLE";
-                if (tempWakeLock != null && tempWakeLock.isHeld()) {
-                    log("Releasing ForceDozeTempWakelock");
-                    tempWakeLock.release();
-                }
+                releaseTempWakeLock();
+
                 if (!dozeAppBlocklist.isEmpty()) {
                     log("Disabling apps that are in the Doze app blocklist");
                     if (whitelistCurrentApp) {
@@ -625,38 +519,35 @@ public class ForceDozeService extends Service {
                         }
                     }
                 }
-                timeEnterDoze = System.currentTimeMillis();
-                if (Utils.isConnectedToCharger(getApplicationContext())) {
-                    lastDozeEnterBatteryLife = 0;
-                } else {
-                    lastDozeEnterBatteryLife = Utils.getBatteryLevel(getApplicationContext());
-                }
+
+                long now = System.currentTimeMillis();
+                timeEnterDoze = now;
+                boolean charging = Utils.isConnectedToCharger(getApplicationContext());
+                int battery = charging ? 0 : Utils.getBatteryLevel(getApplicationContext());
+                lastDozeEnterBatteryLife = battery;
                 log("Entering Doze");
                 applyDoze();
-                lastScreenOff = Utils.getDateCurrentTimeZone(System.currentTimeMillis());
+                lastScreenOff = Utils.getDateCurrentTimeZone(now);
 
                 if (!disableStats) {
-                    dozeUsageData.add(System.currentTimeMillis()
-                            + ","
-                            + (Utils.isConnectedToCharger(getApplicationContext()) ? 0.0f : (float) Utils.getBatteryLevel(getApplicationContext()))
-                            + ",ENTER");
-                    saveDozeDataStats();
+                    recordDozeStat(now, battery, "ENTER");
                 }
 
                 if (disableMotionSensors) {
-                    disableSensorsTimer = new Timer();
-                    disableSensorsTimer.schedule(new TimerTask() {
-                        @Override
-                        public void run() {
-                            log("Disabling motion sensors");
-                            if (sensorWhitelistPackage.isEmpty()) {
-                                executeCommand("dumpsys sensorservice restrict");
-                            } else {
-                                log("Package " + sensorWhitelistPackage + " is whitelisted from sensorservice");
-                                executeCommand("dumpsys sensorservice restrict " + sensorWhitelistPackage);
-                            }
+                    disableSensorsFuture = cancelFuture(disableSensorsFuture);
+                    disableSensorsFuture = AppExecutors.schedule(() -> {
+                        log("Disabling motion sensors");
+                        String whitelist = sensorWhitelistPackage;
+                        if (whitelist == null || whitelist.isEmpty()) {
+                            executeCommand("dumpsys sensorservice restrict");
+                        } else if (Utils.isValidPackageName(whitelist)) {
+                            log("Package " + whitelist + " is whitelisted from sensorservice");
+                            executeCommand("dumpsys sensorservice restrict " + whitelist);
+                        } else {
+                            log("Rejected invalid sensorWhitelistPackage: " + whitelist);
+                            executeCommand("dumpsys sensorservice restrict");
                         }
-                    }, 2000);
+                    }, SENSOR_TOGGLE_DELAY_MS, TimeUnit.MILLISECONDS);
                 } else {
                     log("Not disabling motion sensors because disableMotionSensors=false");
                 }
@@ -688,51 +579,49 @@ public class ForceDozeService extends Service {
     }
 
     public void exitDoze(String newDeviceIdleState) {
-        timeExitDoze = System.currentTimeMillis();
-        if (Utils.isConnectedToCharger(getApplicationContext())) {
-            lastDozeExitBatteryLife = 0;
-        } else {
-            lastDozeExitBatteryLife = Utils.getBatteryLevel(getApplicationContext());
-        }
+        long now = System.currentTimeMillis();
+        timeExitDoze = now;
+        boolean charging = Utils.isConnectedToCharger(getApplicationContext());
+        int battery = charging ? 0 : Utils.getBatteryLevel(getApplicationContext());
+        lastDozeExitBatteryLife = battery;
         lastKnownState = "ACTIVE";
         leaveDoze();
 
         log("exitDoze current Doze state: " + newDeviceIdleState);
 
         if (!disableStats) {
-            dozeUsageData.add(System.currentTimeMillis()
-                    + ","
-                    + (Utils.isConnectedToCharger(getApplicationContext()) ? 0.0f : (float) Utils.getBatteryLevel(getApplicationContext()))
-                    + ",EXIT");
-            saveDozeDataStats();
+            recordDozeStat(now, battery, "EXIT");
         }
 
         reEnableBlockedAppsAndNotifications();
 
         if (disableMotionSensors) {
-            enableSensorsTimer = new Timer();
-            enableSensorsTimer.schedule(new TimerTask() {
-                @Override
-                public void run() {
-                    log("Re-enabling motion sensors");
-                    executeCommand("dumpsys sensorservice enable");
-                    autoRotateBrightnessFix();
-                }
-            }, 2000);
+            disableSensorsFuture = cancelFuture(disableSensorsFuture);
+            enableSensorsFuture = cancelFuture(enableSensorsFuture);
+            enableSensorsFuture = AppExecutors.schedule(() -> {
+                log("Re-enabling motion sensors");
+                executeCommand("dumpsys sensorservice enable");
+                autoRotateBrightnessFix();
+            }, SENSOR_TOGGLE_DELAY_MS, TimeUnit.MILLISECONDS);
         }
 
         if (showPersistentNotif) {
-            Timer updateNotif = new Timer();
-            updateNotif.schedule(new TimerTask() {
-                @Override
-                public void run() {
-                    updatePersistentNotification(
-                            lastScreenOff,
-                            Utils.diffInMins(timeEnterDoze, timeExitDoze),
-                            lastDozeEnterBatteryLife - lastDozeExitBatteryLife);
-                }
-            }, 2000);
+            updateNotifFuture = cancelFuture(updateNotifFuture);
+            final long enterMs = timeEnterDoze;
+            final long exitMs = timeExitDoze;
+            final int mins = enterMs > 0 && exitMs >= enterMs ? Utils.diffInMins(enterMs, exitMs) : 0;
+            final int drain = lastDozeEnterBatteryLife - lastDozeExitBatteryLife;
+            final String screenOff = lastScreenOff;
+            updateNotifFuture = AppExecutors.schedule(
+                    () -> updatePersistentNotification(screenOff, mins, drain),
+                    SENSOR_TOGGLE_DELAY_MS,
+                    TimeUnit.MILLISECONDS);
         }
+    }
+
+    private void recordDozeStat(long timestampMs, float batteryLevel, @NonNull String eventType) {
+        dozeUsageData.add(timestampMs + "," + batteryLevel + "," + eventType);
+        saveDozeDataStats();
     }
 
     public void executeCommand(@NonNull final String command) {
@@ -773,16 +662,16 @@ public class ForceDozeService extends Service {
         }
         long time = System.currentTimeMillis();
         List<UsageStats> appList = usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, time - 10000, time);
-        if (appList != null && !appList.isEmpty()) {
-            SortedMap<Long, UsageStats> mySortedMap = new TreeMap<>();
-            for (UsageStats usageStats : appList) {
-                mySortedMap.put(usageStats.getLastTimeUsed(), usageStats);
-            }
-            if (!mySortedMap.isEmpty()) {
-                return Objects.requireNonNull(mySortedMap.get(mySortedMap.lastKey())).getPackageName();
+        if (appList == null || appList.isEmpty()) {
+            return null;
+        }
+        UsageStats latest = null;
+        for (UsageStats usageStats : appList) {
+            if (latest == null || usageStats.getLastTimeUsed() > latest.getLastTimeUsed()) {
+                latest = usageStats;
             }
         }
-        return null;
+        return latest != null ? latest.getPackageName() : null;
     }
 
     public void getFocusedApps(OnGetFocusedApp callback) {
@@ -825,10 +714,15 @@ public class ForceDozeService extends Service {
     }
 
     public void saveDozeDataStats() {
-        SharedPreferences sharedPreferences = PreferenceManager.getDefaultSharedPreferences(getApplicationContext());
-        sharedPreferences.edit()
-                .putStringSet("dozeUsageDataAdvanced", new LinkedHashSet<>(dozeUsageData))
-                .apply();
+        final Set<String> snapshot;
+        synchronized (dozeUsageData) {
+            snapshot = new LinkedHashSet<>(dozeUsageData);
+        }
+        final Context appContext = getApplicationContext();
+        AppExecutors.execute(() -> PreferenceManager.getDefaultSharedPreferences(appContext)
+                .edit()
+                .putStringSet("dozeUsageDataAdvanced", snapshot)
+                .apply());
     }
 
     public void autoRotateBrightnessFix() {
@@ -927,10 +821,10 @@ public class ForceDozeService extends Service {
     @SuppressLint("MissingPermission")
     public void setMobileNetwork(Context context, int targetState) {
         if (!Utils.isReadPhoneStatePermissionGranted(context)) {
-            grantReadPhoneStatePermission();
+            grantPermission("android.permission.READ_PHONE_STATE");
         }
         try {
-            String transactionCode = getTransactionCode(context);
+            String transactionCode = getDataTransactionCode(context);
             SubscriptionManager subscriptionManager =
                     (SubscriptionManager) context.getSystemService(Context.TELEPHONY_SUBSCRIPTION_SERVICE);
             if (subscriptionManager == null || TextUtils.isEmpty(transactionCode)) {
@@ -951,73 +845,96 @@ public class ForceDozeService extends Service {
         }
     }
 
-    private static String getTransactionCode(Context context) {
-        try {
-            final TelephonyManager telephonyManager = (TelephonyManager) context.getSystemService(Context.TELEPHONY_SERVICE);
-            if (telephonyManager == null) {
-                return null;
+    @Nullable
+    private static String getDataTransactionCode(Context context) {
+        if (!dataTransactionCodeResolved) {
+            synchronized (ForceDozeService.class) {
+                if (!dataTransactionCodeResolved) {
+                    dataTransactionCodeResolved = true;
+                    try {
+                        final TelephonyManager telephonyManager =
+                                (TelephonyManager) context.getSystemService(Context.TELEPHONY_SERVICE);
+                        if (telephonyManager != null) {
+                            final Class<?> telephonyClass = Class.forName(telephonyManager.getClass().getName());
+                            final Method telephonyMethod = telephonyClass.getDeclaredMethod("getITelephony");
+                            telephonyMethod.setAccessible(true);
+                            final Object telephonyStub = telephonyMethod.invoke(telephonyManager);
+                            if (telephonyStub != null) {
+                                final Class<?> telephonyStubClass = Class.forName(telephonyStub.getClass().getName());
+                                final Class<?> parentClass = telephonyStubClass.getDeclaringClass();
+                                if (parentClass != null) {
+                                    final Field field = parentClass.getDeclaredField("TRANSACTION_setDataEnabled");
+                                    field.setAccessible(true);
+                                    cachedDataTransactionCode = String.valueOf(field.getInt(null));
+                                }
+                            }
+                        }
+                    } catch (Exception e) {
+                        Log.e(TAG, "Failed to read TRANSACTION_setDataEnabled", e);
+                    }
+                }
             }
-            final Class<?> telephonyClass = Class.forName(telephonyManager.getClass().getName());
-            final Method telephonyMethod = telephonyClass.getDeclaredMethod("getITelephony");
-            telephonyMethod.setAccessible(true);
-            final Object telephonyStub = telephonyMethod.invoke(telephonyManager);
-            if (telephonyStub == null) {
-                return null;
-            }
-            final Class<?> telephonyStubClass = Class.forName(telephonyStub.getClass().getName());
-            final Class<?> parentClass = telephonyStubClass.getDeclaringClass();
-            if (parentClass == null) {
-                return null;
-            }
-            final Field field = parentClass.getDeclaredField("TRANSACTION_setDataEnabled");
-            field.setAccessible(true);
-            return String.valueOf(field.getInt(null));
-        } catch (Exception e) {
-            Log.e(TAG, "Failed to read TRANSACTION_setDataEnabled", e);
-            return null;
         }
+        return cachedDataTransactionCode;
+    }
+
+    private int getNotificationTransactionCode() {
+        if (!notificationTransactionCodeResolved) {
+            synchronized (ForceDozeService.class) {
+                if (!notificationTransactionCodeResolved) {
+                    notificationTransactionCodeResolved = true;
+                    try {
+                        @SuppressLint("PrivateApi") Field field = Class.forName("android.app.INotificationManager")
+                                .getDeclaredClasses()[0]
+                                .getDeclaredField("TRANSACTION_setNotificationsEnabledForPackage");
+                        field.setAccessible(true);
+                        cachedNotificationTransactionCode = field.getInt(null);
+                    } catch (ClassNotFoundException | NoSuchFieldException | IllegalAccessException e) {
+                        log(e.toString());
+                    }
+                }
+            }
+        }
+        return cachedNotificationTransactionCode;
     }
 
     public void setNotificationEnabledForPackage(String packageName, boolean enabled) {
-        int command = 0;
-        try {
-            @SuppressLint("PrivateApi") Field field = Class.forName("android.app.INotificationManager")
-                    .getDeclaredClasses()[0]
-                    .getDeclaredField("TRANSACTION_setNotificationsEnabledForPackage");
-            field.setAccessible(true);
-            command = field.getInt(null);
-        } catch (ClassNotFoundException | NoSuchFieldException | IllegalAccessException e) {
-            log(e.toString());
+        if (!Utils.isValidPackageName(packageName)) {
+            log("Rejected invalid package name for notification toggle: " + packageName);
+            return;
         }
-
-        List<PackageInfo> packageInfos = getPackageManager().getInstalledPackages(PackageManager.GET_META_DATA);
-        for (PackageInfo p : packageInfos) {
-            if (p.packageName.equals(packageName) && p.applicationInfo != null) {
-                log((enabled ? "Turning on " : "Turning off ") + "notifications for " + packageName);
-                String exec = String.format(
-                        Locale.US,
-                        "service call notification %d s16 %s i32 %d i32 %d",
-                        command,
-                        packageName,
-                        p.applicationInfo.uid,
-                        enabled ? 1 : 0);
-                executeCommandWithRoot(exec);
-            }
+        int command = getNotificationTransactionCode();
+        if (command <= 0) {
+            return;
+        }
+        try {
+            ApplicationInfo appInfo = getPackageManager().getApplicationInfo(packageName, 0);
+            log((enabled ? "Turning on " : "Turning off ") + "notifications for " + packageName);
+            String exec = String.format(
+                    Locale.US,
+                    "service call notification %d s16 %s i32 %d i32 %d",
+                    command,
+                    packageName,
+                    appInfo.uid,
+                    enabled ? 1 : 0);
+            executeCommandWithRoot(exec);
+        } catch (PackageManager.NameNotFoundException e) {
+            log("Package not found for notification toggle: " + packageName);
         }
     }
 
     public void setPackageState(Context context, String packageName, boolean enabled) {
-        log((enabled ? "Enabling " : "Disabling ") + packageName);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            executeCommandWithRoot("pm " + (enabled ? "unsuspend " : "suspend ") + packageName);
-        } else {
-            executeCommandWithRoot("pm " + (enabled ? "enable " : "disable ") + packageName);
+        if (!Utils.isValidPackageName(packageName)) {
+            log("Rejected invalid package name for suspend/unsuspend: " + packageName);
+            return;
         }
+        log((enabled ? "Enabling " : "Disabling ") + packageName);
+        executeCommandWithRoot("pm " + (enabled ? "unsuspend " : "suspend ") + packageName);
     }
 
-    private String parseDeviceIdleState(@Nullable List<String> output) {
+    static String parseDeviceIdleStateString(@Nullable List<String> output, boolean isDeviceIdleMode) {
         if (output != null && !output.isEmpty()) {
-            String outputString = TextUtils.join(", ", output);
+            String outputString = String.join(", ", output);
             if (outputString.contains("mState=ACTIVE")) {
                 return "ACTIVE";
             } else if (outputString.contains("mState=INACTIVE")) {
@@ -1040,26 +957,26 @@ public class ForceDozeService extends Service {
                 return "OVERRIDE";
             }
         }
-        return (pm != null && pm.isDeviceIdleMode()) ? "IDLE" : "ACTIVE";
+        return isDeviceIdleMode ? "IDLE" : "ACTIVE";
+    }
+
+    private String parseDeviceIdleState(@Nullable List<String> output) {
+        return parseDeviceIdleStateString(output, pm != null && pm.isDeviceIdleMode());
     }
 
     public String getDeviceIdleState() {
-        log("Fetching Device Idle state...");
-        if (Utils.isDeviceRunningOnN()) {
-            if (isSuAvailable || isShizukuAvailable) {
-                executeCommandWithRoot("dumpsys deviceidle", (exitCode, stdout, stderr) ->
-                        state = parseDeviceIdleState(stdout));
-                if (state.isEmpty()) {
-                    state = (pm != null && pm.isDeviceIdleMode()) ? "IDLE" : "ACTIVE";
-                }
-            } else {
-                state = (pm != null && pm.isDeviceIdleMode()) ? "IDLE" : "ACTIVE";
+        boolean isIdleMode = pm != null && pm.isDeviceIdleMode();
+        String fallback = isIdleMode ? "IDLE" : "ACTIVE";
+        if (isSuAvailable || isShizukuAvailable) {
+            executeCommandWithRoot("dumpsys deviceidle", (exitCode, stdout, stderr) ->
+                    state = parseDeviceIdleState(stdout));
+            if (state.isEmpty() || (isIdleMode && "ACTIVE".equals(state))) {
+                state = fallback;
             }
-        } else {
-            Shell.Result result = ShellHelper.runRootSync("dumpsys deviceidle");
-            state = parseDeviceIdleState(result.getOut());
+            return state;
         }
-        return state;
+        state = fallback;
+        return fallback;
     }
 
     public void disableMobileData() {
@@ -1108,12 +1025,12 @@ public class ForceDozeService extends Service {
             return;
         }
         if (!Utils.isSecureSettingsPermissionGranted(context)) {
-            grantSecureSettingsPermission();
+            grantPermission("android.permission.WRITE_SECURE_SETTINGS");
         }
         executeCommandWithRoot("settings put secure biometric_keyguard_enabled " + (enabled ? 1 : 0));
     }
 
-    public void setBatterSaverState(Context context, boolean enabled) {
+    public void setBatterySaverState(Context context, boolean enabled) {
         if (!isSuAvailable && !isShizukuAvailable) {
             return;
         }
@@ -1176,7 +1093,7 @@ public class ForceDozeService extends Service {
         wasBluetoothOn = Utils.isBluetoothEnabled(getContentResolver());
         wasGPSOn = Utils.isLocationEnabled(getContentResolver());
         wasHotSpotTurnedOn = Utils.isHotspotEnabled(context);
-        wasBatterSaverOn = Utils.isBatterSaverEnabled(getContentResolver());
+        wasBatterySaverOn = Utils.isBatterySaverEnabled(getContentResolver());
 
         if (turnOffAllSensorsInDoze) {
             log("Disabling All sensors");
@@ -1188,7 +1105,7 @@ public class ForceDozeService extends Service {
         }
         if (turnOnBatterySaverInDoze) {
             log("Enabling Battery Saver");
-            setBatterSaverState(context, true);
+            setBatterySaverState(context, true);
         }
 
         if (turnOnAirplaneInDoze && (ignoreIfHotspot || !wasHotSpotTurnedOn) && !wasAirplaneOn && packageName == null) {
@@ -1236,64 +1153,44 @@ public class ForceDozeService extends Service {
     }
 
     public void leaveDozeHandleNetwork(Context context) {
-        if (turnOnAirplaneInDoze) {
-            log("wasAirplaneOn: " + wasAirplaneOn);
-            if (!wasAirplaneOn) {
-                log("disabling Airplane");
-                setAirplaneState(context, false);
-            }
+        if (turnOnAirplaneInDoze && !wasAirplaneOn) {
+            log("Disabling Airplane");
+            setAirplaneState(context, false);
         }
-        if (turnOffBluetoothInDoze) {
-            log("wasBluetoothOn: " + wasBluetoothOn);
-            if (wasBluetoothOn) {
-                log("Enabling Bluetooth");
-                setBluetoothState(context, true);
-            }
+        if (turnOffBluetoothInDoze && wasBluetoothOn) {
+            log("Enabling Bluetooth");
+            setBluetoothState(context, true);
         }
-        if (turnOffGPSInDoze) {
-            log("wasGPSOn: " + wasGPSOn);
-            if (wasGPSOn) {
-                log("Enabling GPS/Location");
-                setGPSState(context, true);
-            }
+        if (turnOffGPSInDoze && wasGPSOn) {
+            log("Enabling GPS/Location");
+            setGPSState(context, true);
         }
-        if (turnOffWiFiInDoze) {
-            log("wasWiFiTurnedOn: " + wasWiFiTurnedOn);
-            if (wasWiFiTurnedOn) {
-                log("Enabling WiFi");
-                enableWiFi();
-            }
+        if (turnOffWiFiInDoze && wasWiFiTurnedOn) {
+            log("Enabling WiFi");
+            enableWiFi();
         }
         if (turnOffAllSensorsInDoze) {
             log("Enabling All sensors");
             setAllSensorsState(context, true);
         }
-        if (turnOnBatterySaverInDoze) {
+        if (turnOnBatterySaverInDoze && !wasBatterySaverOn) {
             log("Disabling battery saver");
-            setBatterSaverState(context, false);
+            setBatterySaverState(context, false);
         }
-        if (turnOffDataInDoze) {
-            log("wasDataTurnedOn: " + wasMobileDataTurnedOn);
-            if (wasMobileDataTurnedOn) {
-                log("Enabling mobile data");
-                enableMobileData();
-            }
+        if (turnOffDataInDoze && wasMobileDataTurnedOn) {
+            log("Enabling mobile data");
+            enableMobileData();
         }
     }
 
     public void handleScreenOn(Context context, int time, int delay) {
-        log("handleScreenOn");
-        log("Last known Doze state: " + lastKnownState);
+        log("handleScreenOn (lastKnownState=" + lastKnownState + ")");
 
-        if (tempWakeLock != null && tempWakeLock.isHeld()) {
-            log("Releasing ForceDozeTempWakelock");
-            tempWakeLock.release();
-        }
-
+        releaseTempWakeLock();
         leaveDozeHandleNetwork(context);
 
         wasWiFiTurnedOn = false;
-        wasBatterSaverOn = false;
+        wasBatterySaverOn = false;
         wasMobileDataTurnedOn = false;
         wasAirplaneOn = false;
         wasBluetoothOn = false;
@@ -1304,14 +1201,42 @@ public class ForceDozeService extends Service {
             log("Exiting Doze");
             exitDoze(newDeviceIdleState);
         } else {
-            if (ignoreLockscreenTimeout) {
-                log("Cancelling enterDoze() because user turned on screen and " + delay + "ms has not passed OR disableWhenCharging=true");
-            } else {
-                log("Cancelling enterDoze() because user turned on screen and " + time + "ms has not passed OR disableWhenCharging=true");
-            }
-            enterDozeTimer.cancel();
+            log("Cancelling enterDoze() because user turned on screen before "
+                    + (ignoreLockscreenTimeout ? delay : time) + "ms elapsed");
+            enterDozeFuture = cancelFuture(enterDozeFuture);
             reEnableBlockedAppsAndNotifications();
         }
+    }
+
+    private void acquireTempWakeLock() {
+        synchronized (wakeLockLock) {
+            if (pm == null) {
+                return;
+            }
+            if (tempWakeLock != null && tempWakeLock.isHeld()) {
+                tempWakeLock.release();
+            }
+            tempWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "forcedoze:tempWakelock");
+            log("Acquiring temporary wakelock (ForceDozeTempWakelock)");
+            tempWakeLock.acquire(TEMP_WAKELOCK_TIMEOUT_MS);
+        }
+    }
+
+    private void releaseTempWakeLock() {
+        synchronized (wakeLockLock) {
+            if (tempWakeLock != null && tempWakeLock.isHeld()) {
+                log("Releasing ForceDozeTempWakelock");
+                tempWakeLock.release();
+            }
+        }
+    }
+
+    @Nullable
+    private static ScheduledFuture<?> cancelFuture(@Nullable ScheduledFuture<?> future) {
+        if (future != null) {
+            future.cancel(false);
+        }
+        return null;
     }
 
     class DozeReceiver extends BroadcastReceiver {
@@ -1361,38 +1286,26 @@ public class ForceDozeService extends Service {
                             enterDoze(context);
                         } else {
                             log("Waiting for " + delay + "ms and then entering Doze");
-                            tempWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "forcedoze:tempWakelock");
-                            log("Acquiring temporary wakelock (ForceDozeTempWakelock)");
-                            tempWakeLock.acquire(10 * 60 * 1000L);
-                            enterDozeTimer = new Timer();
-                            enterDozeTimer.schedule(new TimerTask() {
-                                @Override
-                                public void run() {
-                                    enterDoze(context);
-                                }
-                            }, delay);
+                            acquireTempWakeLock();
+                            enterDozeFuture = cancelFuture(enterDozeFuture);
+                            enterDozeFuture = AppExecutors.schedule(
+                                    () -> enterDoze(context), delay, TimeUnit.MILLISECONDS);
                         }
                     } else {
                         log("Waiting for " + time + "ms and then entering Doze");
                         if (Utils.isLockscreenTimeoutValueTooHigh(getContentResolver())) {
-                            tempWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "forcedoze:tempWakelock");
-                            log("Acquiring temporary wakelock (ForceDozeTempWakelock)");
-                            tempWakeLock.acquire(10 * 60 * 1000L);
+                            acquireTempWakeLock();
                         }
-                        enterDozeTimer = new Timer();
-                        enterDozeTimer.schedule(new TimerTask() {
-                            @Override
-                            public void run() {
-                                enterDoze(context);
-                            }
-                        }, time);
+                        enterDozeFuture = cancelFuture(enterDozeFuture);
+                        enterDozeFuture = AppExecutors.schedule(
+                                () -> enterDoze(context), time, TimeUnit.MILLISECONDS);
                     }
                 }
             } else if (Intent.ACTION_POWER_CONNECTED.equals(action)) {
                 String newDeviceIdleState = getDeviceIdleState();
                 if (disableWhenCharging && (newDeviceIdleState.equals("IDLE") || !Utils.isScreenOn(context))) {
                     log("Charger connected, exiting Doze mode");
-                    enterDozeTimer.cancel();
+                    enterDozeFuture = cancelFuture(enterDozeFuture);
                     exitDoze(newDeviceIdleState);
                 }
             } else if (PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED.equals(action)) {
@@ -1404,11 +1317,10 @@ public class ForceDozeService extends Service {
                         if (!maintenance) {
                             log("Device exited Doze for maintenance");
                             if (!disableStats) {
-                                dozeUsageData.add(System.currentTimeMillis()
-                                        + ","
-                                        + (float) Utils.getBatteryLevel(getApplicationContext())
-                                        + ",EXIT_MAINTENANCE");
-                                saveDozeDataStats();
+                                recordDozeStat(
+                                        System.currentTimeMillis(),
+                                        Utils.getBatteryLevel(getApplicationContext()),
+                                        "EXIT_MAINTENANCE");
                             }
                             leaveDozeHandleNetwork(context);
                             maintenance = true;
@@ -1417,11 +1329,10 @@ public class ForceDozeService extends Service {
                         if (maintenance) {
                             log("Device entered Doze after maintenance");
                             if (!disableStats) {
-                                dozeUsageData.add(System.currentTimeMillis()
-                                        + ","
-                                        + (float) Utils.getBatteryLevel(getApplicationContext())
-                                        + ",ENTER_MAINTENANCE");
-                                saveDozeDataStats();
+                                recordDozeStat(
+                                        System.currentTimeMillis(),
+                                        Utils.getBatteryLevel(getApplicationContext()),
+                                        "ENTER_MAINTENANCE");
                             }
                             enterDozeHandleNetwork(context);
                             maintenance = false;

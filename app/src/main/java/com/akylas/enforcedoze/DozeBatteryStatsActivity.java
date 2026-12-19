@@ -23,24 +23,24 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Calendar;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
 public class DozeBatteryStatsActivity extends AppCompatActivity {
 
     public static final String TAG = "EnforceDoze";
-    Set<String> dozeUsageStats;
-    ArrayList<String> sortedDozeUsageStats;
     AlertDialog progressDialog = null;
     RecyclerView mListView;
     DozeStatsAdapter adapter;
     SharedPreferences sharedPreferences;
-    SharedPreferences.Editor editor;
 
     private static void log(String message) {
         logToLogcat(TAG, message);
@@ -58,123 +58,151 @@ public class DozeBatteryStatsActivity extends AppCompatActivity {
         }
 
         sharedPreferences = PreferenceManager.getDefaultSharedPreferences(getApplicationContext());
-        editor = sharedPreferences.edit();
-        dozeUsageStats = new LinkedHashSet<>(sharedPreferences.getStringSet("dozeUsageDataAdvanced", new LinkedHashSet<>()));
         mListView = findViewById(R.id.material_listview);
         adapter = new DozeStatsAdapter();
         mListView.setAdapter(adapter);
         mListView.setLayoutManager(new LinearLayoutManager(this));
 
         ViewCompat.setOnApplyWindowInsetsListener(mListView, (v, insets) -> {
-            if (mListView != null) {
-                int bottomInset = insets.getInsets(WindowInsetsCompat.Type.systemBars()).bottom;
-                mListView.setPadding(
-                        mListView.getPaddingLeft(),
-                        mListView.getPaddingTop(),
-                        mListView.getPaddingRight(),
-                        bottomInset);
-                mListView.setClipToPadding(false);
-            }
+            int bottomInset = insets.getInsets(WindowInsetsCompat.Type.systemBars()).bottom;
+            mListView.setPadding(
+                    mListView.getPaddingLeft(),
+                    mListView.getPaddingTop(),
+                    mListView.getPaddingRight(),
+                    bottomInset);
+            mListView.setClipToPadding(false);
             return insets;
         });
 
-        if (!dozeUsageStats.isEmpty()) {
-            sortedDozeUsageStats = new ArrayList<>(dozeUsageStats);
-            Collections.sort(sortedDozeUsageStats);
-            Collections.reverse(sortedDozeUsageStats);
-            log("Size: " + sortedDozeUsageStats.size());
-
-            if (sharedPreferences.contains("dozeUsageData")) {
-                log("Found old stats data, deleting..");
-                editor.remove("dozeUsageData").apply();
-            } else if (sharedPreferences.contains("dozeUsageDataNew")) {
-                log("Found old stats data, deleting..");
-                editor.remove("dozeUsageDataNew").apply();
-            }
-
-            if (sortedDozeUsageStats.size() > 100) {
-                log("Trimming stats data to most recent entries...");
-                int newSize = sortedDozeUsageStats.size() % 2 == 0
-                        ? sortedDozeUsageStats.size() / 2
-                        : (sortedDozeUsageStats.size() / 2) + 1;
-                sortedDozeUsageStats = new ArrayList<>(sortedDozeUsageStats.subList(0, newSize));
-                editor.putStringSet("dozeUsageDataAdvanced", new LinkedHashSet<>(sortedDozeUsageStats));
-                editor.apply();
-            }
-
-            ArrayList<DozeStatsCard> sessions = new ArrayList<>();
-            int count = sortedDozeUsageStats.size();
-            for (int i = 0; i < count - 1; ) {
-                String[] exitData = sortedDozeUsageStats.get(i).split(",");
-                log("Exit data : [" + Arrays.toString(exitData) + "]");
-                String[] enterData = sortedDozeUsageStats.get(i + 1).split(",");
-                log("Enter data: [" + Arrays.toString(enterData) + "]");
-
-                if (exitData.length >= 3 && enterData.length >= 3) {
-                    boolean doze = "ENTER".equals(enterData[2]) && "EXIT".equals(exitData[2]);
-                    boolean maintenance = "ENTER_MAINTENANCE".equals(enterData[2]) && "EXIT_MAINTENANCE".equals(exitData[2]);
-                    if (doze || maintenance) {
-                        sessions.add(DozeStatsCard.session(
-                                Long.parseLong(enterData[0]),
-                                Long.parseLong(exitData[0]),
-                                Float.valueOf(enterData[1]).intValue() - Float.valueOf(exitData[1]).intValue(),
-                                maintenance));
-                        i += 2;
-                        continue;
-                    }
-                }
-                i += 1;
-            }
-            addSessionsToAdapter(sessions);
-            mListView.scrollToPosition(0);
-        }
-        updateEmptyState();
+        loadStatsAsync();
     }
 
-    @Override
-    protected void onDestroy() {
-        super.onDestroy();
-        DialogHelper.dismissSafely(progressDialog);
-    }
-
-    private void addSessionsToAdapter(ArrayList<DozeStatsCard> sessions) {
-        if (sessions.isEmpty()) {
+    private void loadStatsAsync() {
+        Set<String> rawSnapshot = new LinkedHashSet<>(
+                sharedPreferences.getStringSet("dozeUsageDataAdvanced", new LinkedHashSet<>()));
+        if (rawSnapshot.isEmpty()) {
+            updateEmptyState(true);
             return;
         }
-        long totalMs = 0;
+
+        AppExecutors.runAsync(
+                () -> buildCards(rawSnapshot),
+                cards -> {
+                    if (isFinishing() || isDestroyed()) {
+                        return;
+                    }
+                    adapter.submitList(cards, () -> mListView.scrollToPosition(0));
+                    updateEmptyState(cards.isEmpty());
+                },
+                e -> {
+                    Log.e(TAG, "Error loading Doze stats: " + e.getMessage());
+                    updateEmptyState(true);
+                });
+    }
+
+    private List<DozeStatsCard> buildCards(Set<String> rawSnapshot) {
+        List<BatteryConsumptionItem> entries = new ArrayList<>(rawSnapshot.size());
+        for (String raw : rawSnapshot) {
+            BatteryConsumptionItem item = BatteryConsumptionItem.parse(raw);
+            if (item != null) {
+                entries.add(item);
+            }
+        }
+        entries.sort(Comparator.comparingLong(BatteryConsumptionItem::timestampMs).reversed());
+        log("Parsed stats size: " + entries.size());
+
+        SharedPreferences.Editor editor = sharedPreferences.edit();
+        boolean changedPrefs = false;
+        if (sharedPreferences.contains("dozeUsageData")) {
+            log("Found old stats data, deleting..");
+            editor.remove("dozeUsageData");
+            changedPrefs = true;
+        } else if (sharedPreferences.contains("dozeUsageDataNew")) {
+            log("Found old stats data, deleting..");
+            editor.remove("dozeUsageDataNew");
+            changedPrefs = true;
+        }
+
+        if (entries.size() > 100) {
+            log("Trimming stats data to most recent entries...");
+            int newSize = entries.size() % 2 == 0 ? entries.size() / 2 : (entries.size() / 2) + 1;
+            entries = new ArrayList<>(entries.subList(0, newSize));
+            Set<String> trimmedRaw = new LinkedHashSet<>(entries.size());
+            for (BatteryConsumptionItem item : entries) {
+                trimmedRaw.add(item.raw());
+            }
+            editor.putStringSet("dozeUsageDataAdvanced", trimmedRaw);
+            changedPrefs = true;
+        }
+        if (changedPrefs) {
+            editor.apply();
+        }
+
+        List<DozeStatsCard.Session> sessions = new ArrayList<>();
+        int count = entries.size();
+        for (int i = 0; i < count - 1; ) {
+            BatteryConsumptionItem exitEntry = entries.get(i);
+            BatteryConsumptionItem enterEntry = entries.get(i + 1);
+            boolean doze = "ENTER".equals(enterEntry.eventType()) && "EXIT".equals(exitEntry.eventType());
+            boolean maintenance = "ENTER_MAINTENANCE".equals(enterEntry.eventType())
+                    && "EXIT_MAINTENANCE".equals(exitEntry.eventType());
+            if (doze || maintenance) {
+                int drain = (int) enterEntry.batteryLevel() - (int) exitEntry.batteryLevel();
+                sessions.add(new DozeStatsCard.Session(
+                        enterEntry.timestampMs(),
+                        exitEntry.timestampMs(),
+                        drain,
+                        maintenance));
+                i += 2;
+            } else {
+                i += 1;
+            }
+        }
+
+        if (sessions.isEmpty()) {
+            return Collections.emptyList();
+        }
+
+        long totalMs = 0L;
         int totalDrain = 0;
         int dozeSessions = 0;
-        for (DozeStatsCard session : sessions) {
-            if (!session.maintenance) {
-                totalMs += session.endMs - session.startMs;
-                totalDrain += session.drain;
+        for (DozeStatsCard.Session session : sessions) {
+            if (!session.maintenance()) {
+                totalMs += Math.max(0L, session.endMs() - session.startMs());
+                totalDrain += session.drain();
                 dozeSessions++;
             }
         }
+
         double hours = totalMs / 3600000.0;
-        String drainPerHour = hours >= 1.0 / 60
+        String drainPerHour = hours >= 1.0 / 60.0
                 ? String.format(Locale.getDefault(), "%.1f%%", totalDrain / hours)
                 : "–";
-        adapter.addCard(DozeStatsCard.summary(
+
+        List<DozeStatsCard> cards = new ArrayList<>(sessions.size() + 8);
+        cards.add(DozeStatsCard.summary(
                 DozeStatsAdapter.formatDuration(this, totalMs),
                 String.valueOf(dozeSessions),
                 drainPerHour));
 
-        long lastDay = -1;
-        for (DozeStatsCard session : sessions) {
-            Calendar cal = Calendar.getInstance();
-            cal.setTimeInMillis(session.startMs);
-            cal.set(Calendar.HOUR_OF_DAY, 0);
-            cal.set(Calendar.MINUTE, 0);
-            cal.set(Calendar.SECOND, 0);
-            cal.set(Calendar.MILLISECOND, 0);
-            long day = cal.getTimeInMillis();
-            if (day != lastDay) {
+        ZoneId zone = ZoneId.systemDefault();
+        LocalDate lastDay = null;
+        for (DozeStatsCard.Session session : sessions) {
+            LocalDate day = Instant.ofEpochMilli(session.startMs()).atZone(zone).toLocalDate();
+            if (!day.equals(lastDay)) {
                 lastDay = day;
-                adapter.addCard(DozeStatsCard.day(formatDay(day)));
+                long dayStartMs = day.atStartOfDay(zone).toInstant().toEpochMilli();
+                cards.add(DozeStatsCard.day(formatDay(dayStartMs)));
             }
-            adapter.addCard(session);
+            cards.add(session);
         }
+        return cards;
+    }
+
+    @Override
+    protected void onDestroy() {
+        DialogHelper.dismissSafely(progressDialog);
+        super.onDestroy();
     }
 
     private String formatDay(long dayStartMs) {
@@ -188,8 +216,8 @@ public class DozeBatteryStatsActivity extends AppCompatActivity {
                 DateUtils.FORMAT_SHOW_DATE | DateUtils.FORMAT_SHOW_WEEKDAY | DateUtils.FORMAT_ABBREV_ALL);
     }
 
-    private void updateEmptyState() {
-        findViewById(R.id.emptyView).setVisibility(adapter.getItemCount() == 0 ? View.VISIBLE : View.GONE);
+    private void updateEmptyState(boolean isEmpty) {
+        findViewById(R.id.emptyView).setVisibility(isEmpty ? View.VISIBLE : View.GONE);
     }
 
     @Override
@@ -247,7 +275,7 @@ public class DozeBatteryStatsActivity extends AppCompatActivity {
                             LocalEvents.send(LocalEvents.ACTION_RELOAD_SETTINGS);
                         }
                         adapter.clearAll();
-                        updateEmptyState();
+                        updateEmptyState(true);
                         new MaterialAlertDialogBuilder(this)
                                 .setTitle(getString(R.string.cleared_text))
                                 .setMessage(getString(R.string.doze_battery_stats_clear_msg))

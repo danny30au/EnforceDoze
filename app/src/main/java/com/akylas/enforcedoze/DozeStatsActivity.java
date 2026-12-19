@@ -20,17 +20,14 @@ import androidx.preference.PreferenceManager;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
 import java.util.ArrayList;
-import java.util.Collections;
+import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.Set;
 
 public class DozeStatsActivity extends AppCompatActivity {
 
-    /* Compact view of raw Doze stats entries */
-
     public static final String TAG = "EnforceDoze";
     ArrayList<BatteryConsumptionItem> batteryConsumptionItems;
-    Set<String> dozeUsageStats;
     ListView listView;
     BatteryConsumptionAdapter batteryConsumptionAdapter;
     AlertDialog progressDialog = null;
@@ -53,38 +50,51 @@ public class DozeStatsActivity extends AppCompatActivity {
         listView = findViewById(R.id.listView);
         batteryConsumptionItems = new ArrayList<>();
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(getApplicationContext());
-        dozeUsageStats = new LinkedHashSet<>(prefs.getStringSet("dozeUsageDataAdvanced", new LinkedHashSet<>()));
-        if (!dozeUsageStats.isEmpty()) {
-            ArrayList<String> sortedList = new ArrayList<>(dozeUsageStats);
-            Collections.sort(sortedList);
-            Collections.reverse(sortedList);
-            for (String entry : sortedList) {
-                BatteryConsumptionItem item = new BatteryConsumptionItem();
-                item.setTimestampPercCombo(entry);
-                batteryConsumptionItems.add(item);
-            }
-        }
+        Set<String> dozeUsageStats = new LinkedHashSet<>(
+                prefs.getStringSet("dozeUsageDataAdvanced", new LinkedHashSet<>()));
         batteryConsumptionAdapter = new BatteryConsumptionAdapter(this, batteryConsumptionItems);
         listView.setAdapter(batteryConsumptionAdapter);
 
+        if (!dozeUsageStats.isEmpty()) {
+            AppExecutors.runAsync(
+                    () -> {
+                        ArrayList<BatteryConsumptionItem> parsed = new ArrayList<>(dozeUsageStats.size());
+                        for (String entry : dozeUsageStats) {
+                            BatteryConsumptionItem item = BatteryConsumptionItem.parse(entry);
+                            if (item != null) {
+                                parsed.add(item);
+                            }
+                        }
+                        parsed.sort(Comparator.comparingLong(BatteryConsumptionItem::timestampMs).reversed());
+                        return parsed;
+                    },
+                    parsed -> {
+                        if (isFinishing() || isDestroyed()) {
+                            return;
+                        }
+                        batteryConsumptionItems.clear();
+                        batteryConsumptionItems.addAll(parsed);
+                        batteryConsumptionAdapter.notifyDataSetChanged();
+                    },
+                    e -> Log.e(TAG, "Error parsing stats: " + e.getMessage()));
+        }
+
         ViewCompat.setOnApplyWindowInsetsListener(listView, (v, insets) -> {
-            if (listView != null) {
-                int bottomInset = insets.getInsets(WindowInsetsCompat.Type.systemBars()).bottom;
-                listView.setPadding(
-                        listView.getPaddingLeft(),
-                        listView.getPaddingTop(),
-                        listView.getPaddingRight(),
-                        bottomInset);
-                listView.setClipToPadding(false);
-            }
+            int bottomInset = insets.getInsets(WindowInsetsCompat.Type.systemBars()).bottom;
+            listView.setPadding(
+                    listView.getPaddingLeft(),
+                    listView.getPaddingTop(),
+                    listView.getPaddingRight(),
+                    bottomInset);
+            listView.setClipToPadding(false);
             return insets;
         });
     }
 
     @Override
     protected void onDestroy() {
-        super.onDestroy();
         DialogHelper.dismissSafely(progressDialog);
+        super.onDestroy();
     }
 
     @Override

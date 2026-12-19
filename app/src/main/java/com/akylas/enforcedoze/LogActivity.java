@@ -16,15 +16,18 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.appcompat.widget.Toolbar;
 import androidx.core.content.FileProvider;
 
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
+import java.io.BufferedWriter;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.OutputStream;
+import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 
 public class LogActivity extends AppCompatActivity {
@@ -43,21 +46,23 @@ public class LogActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_log);
 
+        Toolbar toolbar = findViewById(R.id.toolbar);
+        setSupportActionBar(toolbar);
         if (getSupportActionBar() != null) {
             getSupportActionBar().setDisplayHomeAsUpEnabled(true);
         }
 
         progressDialog = DialogHelper.showProgressDialog(
                 this,
-                getString(R.string.please_wait_text),
-                "Requesting SU access and fetching log");
+                R.string.please_wait_text,
+                R.string.fetching_log_message);
         grantLogsPermissionAndPrintLog();
     }
 
     @Override
     protected void onDestroy() {
-        super.onDestroy();
         DialogHelper.dismissSafely(progressDialog);
+        super.onDestroy();
     }
 
     @Override
@@ -76,8 +81,8 @@ public class LogActivity extends AppCompatActivity {
             DialogHelper.dismissSafely(progressDialog);
             progressDialog = DialogHelper.showProgressDialog(
                     this,
-                    getString(R.string.please_wait_text),
-                    "Requesting SU access and fetching log...");
+                    R.string.please_wait_text,
+                    R.string.fetching_log_message);
             getFullLogcat();
             return true;
         } else if (id == android.R.id.home) {
@@ -104,7 +109,7 @@ public class LogActivity extends AppCompatActivity {
                         logcatEd.setText(TextUtils.join("\n", result));
                     } else {
                         log = null;
-                        logcatEd.setText("Unable to get logcat");
+                        logcatEd.setText(R.string.unable_to_get_logcat);
                     }
                 },
                 e -> {
@@ -145,7 +150,7 @@ public class LogActivity extends AppCompatActivity {
                         isSuAvailable = Boolean.TRUE.equals(result);
                         if (isSuAvailable || Utils.isShizukuMode(this)) {
                             if (!Utils.isReadLogsPermissionGranted(this)) {
-                                executeCommand("pm grant com.akylas.enforcedoze android.permission.READ_LOGS");
+                                executeCommand("pm grant " + getPackageName() + " android.permission.READ_LOGS");
                             }
                             getAndPrintLogcat();
                         } else {
@@ -185,7 +190,7 @@ public class LogActivity extends AppCompatActivity {
 
     public void saveAndShareLog() {
         if (log == null) {
-            Toast.makeText(this, "No log data available to share", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, R.string.no_log_data_toast, Toast.LENGTH_SHORT).show();
             return;
         }
         writeAndShareLog("app_log_forcedoze.txt", log);
@@ -199,16 +204,40 @@ public class LogActivity extends AppCompatActivity {
         File dir = getExternalFilesDir(null);
         if (dir == null) {
             Log.e(TAG, "External files directory unavailable");
+            Toast.makeText(this, R.string.log_write_error_toast, Toast.LENGTH_SHORT).show();
             return;
         }
-        File file = new File(dir, filename);
-        try (OutputStream os = new FileOutputStream(file)) {
-            os.write(TextUtils.join("\n", lines).getBytes(StandardCharsets.UTF_8));
-        } catch (IOException e) {
-            Log.e(TAG, "Failed writing log file: " + e.getMessage());
-            return;
-        }
-        shareLogFile(file);
+        final File file = new File(dir, filename);
+        final List<String> snapshot = new ArrayList<>(lines);
+        AppExecutors.runAsync(
+                () -> {
+                    try (BufferedWriter writer = new BufferedWriter(
+                            new OutputStreamWriter(new FileOutputStream(file), StandardCharsets.UTF_8))) {
+                        for (int i = 0; i < snapshot.size(); i++) {
+                            if (i > 0) {
+                                writer.newLine();
+                            }
+                            writer.write(snapshot.get(i));
+                        }
+                    }
+                    return file;
+                },
+                written -> {
+                    if (isFinishing() || isDestroyed()) {
+                        return;
+                    }
+                    shareLogFile(written);
+                },
+                e -> {
+                    if (e instanceof IOException) {
+                        Log.e(TAG, "Failed writing log file: " + e.getMessage());
+                    } else {
+                        Log.e(TAG, "Unexpected error writing log file: " + e.getMessage());
+                    }
+                    if (!isFinishing() && !isDestroyed()) {
+                        Toast.makeText(this, R.string.log_write_error_toast, Toast.LENGTH_SHORT).show();
+                    }
+                });
     }
 
     public void shareLogFile(@NonNull File file) {

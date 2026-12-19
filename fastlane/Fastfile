@@ -93,7 +93,9 @@ lane :build_flavor do |params|
   # and so to map errors correctly we use different dist for ios and android
   sentryDist =  versionCode + '.' + platform # optional distribution of the release usually the buildnumber
 
-  repository_url = ENV['REPOSITORY'].match(/(.*?)(\.git)?$/)[1]
+  repository_env = ENV['REPOSITORY'].to_s
+  UI.user_error!("REPOSITORY environment variable is required") if repository_env.empty?
+  repository_url = repository_env.match(/(.*?)(\.git)?$/)[1]
   repository_name = repository_url.match(/([^\/]+\/[^\/]+)(\.git)?$/)[1]
   commit_url = repository_url + "/commit"
   dist_path = File.expand_path(File.join(project_root_path, 'dist'))
@@ -193,7 +195,7 @@ lane :get_changelog  do |params|
   platform = params[:platform]
   flavor = params[:flavor]
   commit_url = params[:commit_url]
-  changelogFormat = params[:format] ||  flavor == 'github' ? 'github' : 'plain'
+  changelogFormat = params[:format] || (flavor == 'github' ? 'github' : 'plain')
   ignoredScopes = []
   if (ignore_app_scope)
     ignoredScopes.push(ignore_app_scope)
@@ -301,28 +303,25 @@ platform :android do
     options = params[:options]
     puts "build flavor:"  + params[:flavor]
     puts "build options:"  + JSON.generate(options.to_json)
+    keystore_path = ENV["KEYSTORE_PATH"] ? File.expand_path(ENV["KEYSTORE_PATH"], project_root_path) : nil
+    signing_props = {
+      "android.injected.signing.store.file" => keystore_path,
+      "android.injected.signing.store.password" => ENV["KEYSTORE_PASSWORD"],
+      "android.injected.signing.key.alias" => ENV["KEYSTORE_ALIAS"],
+      "android.injected.signing.key.password" => ENV["KEYSTORE_ALIAS_PASSWORD"],
+    }
     case params[:flavor]
     when 'fdroid','github'
       gradle(
         task: "assemble",
         build_type: "Release",
-        properties: {
-          "android.injected.signing.store.file" => File.join(project_root_path, ENV["KEYSTORE_PATH"]),
-          "android.injected.signing.store.password" => ENV["KEYSTORE_PASSWORD"],
-          "android.injected.signing.key.alias" => ENV["KEYSTORE_ALIAS"],
-          "android.injected.signing.key.password" => ENV["KEYSTORE_ALIAS_PASSWORD"],
-        }
+        properties: signing_props
       )
     else
       gradle(
         task: "bundle",
         build_type: "Release",
-        properties: {
-          "android.injected.signing.store.file" => ENV["KEYSTORE_PATH"],
-          "android.injected.signing.store.password" => ENV["KEYSTORE_PASSWORD"],
-          "android.injected.signing.key.alias" => ENV["KEYSTORE_ALIAS"],
-          "android.injected.signing.key.password" => ENV["KEYSTORE_ALIAS_PASSWORD"],
-        }
+        properties: signing_props
       )
     end
   end

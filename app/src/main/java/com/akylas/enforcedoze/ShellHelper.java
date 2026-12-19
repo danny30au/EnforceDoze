@@ -11,8 +11,7 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * Unified shell execution helper built on topjohnwu's libsu (and Shizuku when enabled),
- * replacing deprecated eu.chainfire:libsuperuser.
+ * Unified shell execution helper built on topjohnwu's libsu (and Shizuku when enabled).
  */
 public final class ShellHelper {
 
@@ -58,22 +57,9 @@ public final class ShellHelper {
             @NonNull Context context,
             @NonNull String command,
             @Nullable ResultCallback callback) {
-        Context appContext = context.getApplicationContext();
-        if (Utils.isShizukuMode(appContext)) {
-            ShizukuHandler shizuku = ShizukuHandler.getInstance(appContext);
-            if (shizuku.isShizukuAvailable()) {
-                shizuku.executeCommand(command, (commandCode, exitCode, stdout, stderr) -> {
-                    if (callback != null) {
-                        callback.onResult(
-                                exitCode,
-                                stdout != null ? stdout : Collections.emptyList(),
-                                stderr != null ? stderr : Collections.emptyList());
-                    }
-                }, false);
-                return;
-            }
+        if (tryRunViaShizuku(context, command, callback)) {
+            return;
         }
-
         AppExecutors.execute(() -> {
             Shell.Result result = runRootSync(command);
             if (callback != null) {
@@ -86,27 +72,83 @@ public final class ShellHelper {
             @NonNull Context context,
             @NonNull String command,
             @Nullable ResultCallback callback) {
-        Context appContext = context.getApplicationContext();
-        if (Utils.isShizukuMode(appContext)) {
-            ShizukuHandler shizuku = ShizukuHandler.getInstance(appContext);
-            if (shizuku.isShizukuAvailable()) {
-                shizuku.executeCommand(command, (commandCode, exitCode, stdout, stderr) -> {
-                    if (callback != null) {
-                        callback.onResult(
-                                exitCode,
-                                stdout != null ? stdout : Collections.emptyList(),
-                                stderr != null ? stderr : Collections.emptyList());
-                    }
-                }, false);
-                return;
-            }
+        if (tryRunViaShizuku(context, command, callback)) {
+            return;
         }
-
         AppExecutors.execute(() -> {
             Shell.Result result = runNonRootSync(command);
             if (callback != null) {
                 callback.onResult(result.getCode(), result.getOut(), result.getErr());
             }
         });
+    }
+
+    public static void runRootBatchAsync(
+            @NonNull Context context,
+            @NonNull List<String> commands,
+            @Nullable ResultCallback callback) {
+        if (commands.isEmpty()) {
+            if (callback != null) {
+                callback.onResult(0, Collections.emptyList(), Collections.emptyList());
+            }
+            return;
+        }
+        String joined = String.join("\n", commands);
+        if (tryRunViaShizuku(context, joined, callback)) {
+            return;
+        }
+        String[] array = commands.toArray(new String[0]);
+        AppExecutors.execute(() -> {
+            Shell.Result result = Shell.cmd(array).exec();
+            if (callback != null) {
+                callback.onResult(result.getCode(), result.getOut(), result.getErr());
+            }
+        });
+    }
+
+    public static void runNonRootBatchAsync(
+            @NonNull Context context,
+            @NonNull List<String> commands,
+            @Nullable ResultCallback callback) {
+        if (commands.isEmpty()) {
+            if (callback != null) {
+                callback.onResult(0, Collections.emptyList(), Collections.emptyList());
+            }
+            return;
+        }
+        String joined = String.join("\n", commands);
+        if (tryRunViaShizuku(context, joined, callback)) {
+            return;
+        }
+        String[] array = commands.toArray(new String[0]);
+        AppExecutors.execute(() -> {
+            Shell.Result result = getNonRootShell().newJob().add(array).exec();
+            if (callback != null) {
+                callback.onResult(result.getCode(), result.getOut(), result.getErr());
+            }
+        });
+    }
+
+    private static boolean tryRunViaShizuku(
+            @NonNull Context context,
+            @NonNull String command,
+            @Nullable ResultCallback callback) {
+        Context appContext = context.getApplicationContext();
+        if (!Utils.isShizukuMode(appContext)) {
+            return false;
+        }
+        ShizukuHandler shizuku = ShizukuHandler.getInstance(appContext);
+        if (!shizuku.isShizukuAvailable()) {
+            return false;
+        }
+        shizuku.executeCommand(command, (commandCode, exitCode, stdout, stderr) -> {
+            if (callback != null) {
+                callback.onResult(
+                        exitCode,
+                        stdout != null ? stdout : Collections.emptyList(),
+                        stderr != null ? stderr : Collections.emptyList());
+            }
+        }, false);
+        return true;
     }
 }

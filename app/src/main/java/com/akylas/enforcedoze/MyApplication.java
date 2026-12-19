@@ -6,7 +6,7 @@ import android.content.Context;
 import com.topjohnwu.superuser.Shell;
 
 public class MyApplication extends Application {
-    private static Context context;
+    private static volatile Context context;
 
     static {
         Shell.enableVerboseLogging = BuildConfig.DEBUG;
@@ -17,10 +17,11 @@ public class MyApplication extends Application {
     @Override
     public void onCreate() {
         super.onCreate();
-        MyApplication.context = getApplicationContext();
+        context = getApplicationContext();
+        Utils.init(context);
     }
 
     public static Context getAppContext() {
-        return MyApplication.context;
+        return context;
     }
 }

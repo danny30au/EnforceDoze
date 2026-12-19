@@ -4,64 +4,81 @@ import static com.akylas.enforcedoze.Utils.logToLogcat;
 
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.service.quicksettings.Tile;
 import android.service.quicksettings.TileService;
 
-import androidx.annotation.RequiresApi;
 import androidx.preference.PreferenceManager;
 
-@RequiresApi(api = Build.VERSION_CODES.N)
 public class ForceDozeTileService extends TileService {
 
-    static String TAG = "ForceDozeTileService";
+    private static final String TAG = "ForceDozeTileService";
+    private static final long TILE_UPDATE_DELAY_MS = 150L;
+
+    private final Handler handler = new Handler(Looper.getMainLooper());
     private SharedPreferences settings;
-    private boolean serviceEnabled;
+    private Runnable pendingUpdate;
 
     private static void log(String message) {
         logToLogcat(TAG, message);
+    }
+
+    private SharedPreferences getSettings() {
+        if (settings == null) {
+            settings = PreferenceManager.getDefaultSharedPreferences(getApplicationContext());
+        }
+        return settings;
     }
 
     @Override
     public void onTileAdded() {
         super.onTileAdded();
         log("QuickTile added");
-        settings = PreferenceManager.getDefaultSharedPreferences(getApplicationContext());
-        serviceEnabled = settings.getBoolean("serviceEnabled", false);
-        updateTileState(serviceEnabled);
+        updateTileState(getSettings().getBoolean("serviceEnabled", false));
     }
 
     @Override
     public void onTileRemoved() {
         super.onTileRemoved();
         log("QuickTile removed");
+        cancelPendingUpdate();
     }
 
     @Override
     public void onStartListening() {
         super.onStartListening();
         log("QuickTile onStartListening");
-        settings = PreferenceManager.getDefaultSharedPreferences(getApplicationContext());
-        serviceEnabled = settings.getBoolean("serviceEnabled", false);
-        updateTileState(serviceEnabled);
+        updateTileState(getSettings().getBoolean("serviceEnabled", false));
+    }
+
+    @Override
+    public void onStopListening() {
+        super.onStopListening();
+        cancelPendingUpdate();
+    }
+
+    @Override
+    public void onDestroy() {
+        cancelPendingUpdate();
+        super.onDestroy();
     }
 
     @Override
     public void onClick() {
         super.onClick();
-        settings = PreferenceManager.getDefaultSharedPreferences(getApplicationContext());
-        serviceEnabled = settings.getBoolean("serviceEnabled", false);
-        if (serviceEnabled) {
-            log("Disabling EnforceDoze");
-            settings.edit().putBoolean("serviceEnabled", false).apply();
-            Utils.stopForceDozeService(this);
-        } else {
+        boolean currentEnabled = getSettings().getBoolean("serviceEnabled", false);
+        boolean nextEnabled = !currentEnabled;
+        getSettings().edit().putBoolean("serviceEnabled", nextEnabled).apply();
+        if (nextEnabled) {
             log("Enabling EnforceDoze");
-            settings.edit().putBoolean("serviceEnabled", true).apply();
             Utils.startForceDozeService(this);
+        } else {
+            log("Disabling EnforceDoze");
+            Utils.stopForceDozeService(this);
         }
+        updateTileState(nextEnabled);
+        sendBroadcastToApp(nextEnabled);
     }
 
     public void sendBroadcastToApp(boolean active) {
@@ -71,18 +88,22 @@ public class ForceDozeTileService extends TileService {
     }
 
     public void updateTileState(final boolean active) {
-        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+        cancelPendingUpdate();
+        pendingUpdate = () -> {
             Tile tile = getQsTile();
             if (tile != null) {
-                tile.setLabel(active ? "EnforceDoze on" : "EnforceDoze off");
+                tile.setLabel(getString(active ? R.string.tile_label_on : R.string.tile_label_off));
                 tile.setState(active ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE);
                 tile.updateTile();
             }
-            boolean currentValue = settings.getBoolean("serviceEnabled", false);
-            if (currentValue != active) {
-                settings.edit().putBoolean("serviceEnabled", active).apply();
-                sendBroadcastToApp(active);
-            }
-        }, 150);
+        };
+        handler.postDelayed(pendingUpdate, TILE_UPDATE_DELAY_MS);
+    }
+
+    private void cancelPendingUpdate() {
+        if (pendingUpdate != null) {
+            handler.removeCallbacks(pendingUpdate);
+            pendingUpdate = null;
+        }
     }
 }

@@ -1,10 +1,9 @@
 package com.akylas.enforcedoze;
 
-import android.content.ComponentName;
 import android.content.Intent;
-import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.graphics.drawable.Drawable;
 import android.os.Bundle;
 import android.util.Log;
 import android.view.View;
@@ -15,25 +14,32 @@ import android.widget.ListView;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 
-import java.util.Collections;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 
 public class PackageChooserActivity extends AppCompatActivity {
 
     public static final String TAG = "EnforceDoze";
-    private AppAdapter adapter;
+
+    private record AppEntry(
+            @NonNull String label,
+            @NonNull String packageName,
+            @Nullable Drawable icon) {
+    }
+
     private AlertDialog progressDialog;
-    private PackageManager pm;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.package_chooser_layout);
 
-        pm = getPackageManager();
+        final PackageManager pm = getPackageManager();
         ListView listView = findViewById(android.R.id.list);
 
         progressDialog = DialogHelper.showProgressDialog(
@@ -46,27 +52,33 @@ public class PackageChooserActivity extends AppCompatActivity {
                     Intent main = new Intent(Intent.ACTION_MAIN, null);
                     main.addCategory(Intent.CATEGORY_LAUNCHER);
                     List<ResolveInfo> launchables = pm.queryIntentActivities(main, 0);
-                    Collections.sort(launchables, new ResolveInfo.DisplayNameComparator(pm));
-                    return launchables;
+                    List<AppEntry> entries = new ArrayList<>(launchables.size());
+                    for (ResolveInfo info : launchables) {
+                        if (info.activityInfo == null || info.activityInfo.applicationInfo == null) {
+                            continue;
+                        }
+                        String label = info.loadLabel(pm).toString();
+                        String pkg = info.activityInfo.applicationInfo.packageName;
+                        Drawable icon = info.loadIcon(pm);
+                        entries.add(new AppEntry(label, pkg, icon));
+                    }
+                    entries.sort(Comparator.comparing(AppEntry::label, String.CASE_INSENSITIVE_ORDER));
+                    return entries;
                 },
-                result -> {
+                entries -> {
                     DialogHelper.dismissSafely(progressDialog);
-                    if (isFinishing() || isDestroyed() || result == null) {
+                    if (isFinishing() || isDestroyed() || entries == null) {
                         return;
                     }
-                    adapter = new AppAdapter(pm, result);
+                    AppAdapter adapter = new AppAdapter(entries);
                     listView.setAdapter(adapter);
                     listView.setOnItemClickListener((parent, view, position, id) -> {
-                        ResolveInfo launchable = adapter.getItem(position);
-                        if (launchable == null || launchable.activityInfo == null) {
+                        AppEntry selected = adapter.getItem(position);
+                        if (selected == null) {
                             return;
                         }
-                        ActivityInfo activity = launchable.activityInfo;
-                        ComponentName name = new ComponentName(
-                                activity.applicationInfo.packageName,
-                                activity.name);
                         Intent intentMessage = new Intent();
-                        intentMessage.putExtra("package_name", name.getPackageName());
+                        intentMessage.putExtra("package_name", selected.packageName());
                         setResult(RESULT_OK, intentMessage);
                         finish();
                     });
@@ -79,31 +91,43 @@ public class PackageChooserActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
-        super.onDestroy();
         DialogHelper.dismissSafely(progressDialog);
+        super.onDestroy();
     }
 
-    private class AppAdapter extends ArrayAdapter<ResolveInfo> {
-        private final PackageManager packageManager;
+    private static class ViewHolder {
+        final TextView label;
+        final ImageView icon;
 
-        AppAdapter(PackageManager pm, List<ResolveInfo> apps) {
+        ViewHolder(@NonNull View row) {
+            label = row.findViewById(R.id.label);
+            icon = row.findViewById(R.id.icon);
+        }
+    }
+
+    private class AppAdapter extends ArrayAdapter<AppEntry> {
+        AppAdapter(@NonNull List<AppEntry> apps) {
             super(PackageChooserActivity.this, R.layout.package_chooser_row, apps);
-            this.packageManager = pm;
         }
 
         @NonNull
         @Override
         public View getView(int position, View convertView, @NonNull ViewGroup parent) {
-            View row = convertView != null
-                    ? convertView
-                    : getLayoutInflater().inflate(R.layout.package_chooser_row, parent, false);
+            View row;
+            ViewHolder holder;
+            if (convertView == null) {
+                row = getLayoutInflater().inflate(R.layout.package_chooser_row, parent, false);
+                holder = new ViewHolder(row);
+                row.setTag(holder);
+            } else {
+                row = convertView;
+                holder = (ViewHolder) row.getTag();
+            }
 
-            ResolveInfo item = getItem(position);
+            AppEntry item = getItem(position);
             if (item != null) {
-                TextView label = row.findViewById(R.id.label);
-                label.setText(item.loadLabel(packageManager));
-                ImageView icon = row.findViewById(R.id.icon);
-                icon.setImageDrawable(item.loadIcon(packageManager));
+                holder.label.setText(item.label());
+                holder.icon.setImageDrawable(item.icon());
             }
             return row;
         }

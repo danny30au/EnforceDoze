@@ -5,7 +5,6 @@ import static com.akylas.enforcedoze.Utils.logToLogcat;
 import android.Manifest;
 import android.content.ClipData;
 import android.content.ClipboardManager;
-import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -13,7 +12,6 @@ import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
-import android.service.quicksettings.TileService;
 import android.util.Log;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -24,7 +22,6 @@ import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
-import androidx.appcompat.widget.SwitchCompat;
 import androidx.appcompat.widget.Toolbar;
 import androidx.coordinatorlayout.widget.CoordinatorLayout;
 import androidx.preference.PreferenceManager;
@@ -33,6 +30,7 @@ import com.google.android.material.button.MaterialButton;
 import com.google.android.material.card.MaterialCardView;
 import com.google.android.material.color.MaterialColors;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+import com.google.android.material.materialswitch.MaterialSwitch;
 import com.google.android.material.snackbar.Snackbar;
 
 import java.util.List;
@@ -41,7 +39,6 @@ public class MainActivity extends AppCompatActivity implements CompoundButton.On
 
     public static final String TAG = "EnforceDoze";
     SharedPreferences settings;
-    SharedPreferences.Editor editor;
     boolean isDozeEnabledByOEM = true;
     boolean isSuAvailable = false;
     boolean isShizukuAvailable = false;
@@ -50,7 +47,8 @@ public class MainActivity extends AppCompatActivity implements CompoundButton.On
     boolean isDumpPermGranted = false;
     boolean isWriteSecureSettingsPermGranted = false;
     boolean ignoreLockscreenTimeout = true;
-    SwitchCompat toggleForceDozeSwitch;
+    MaterialSwitch toggleForceDozeSwitch;
+    MaterialCardView heroCard;
     AlertDialog progressDialog = null;
     TextView textViewStatus;
     CoordinatorLayout coordinatorLayout;
@@ -59,7 +57,7 @@ public class MainActivity extends AppCompatActivity implements CompoundButton.On
 
     private final LocalEvents.Listener updateStateFromTileListener = intent -> {
         log("User toggled the QuickTile, now updating the state in app");
-        toggleForceDozeSwitch.setChecked(intent.getBooleanExtra("isActive", false));
+        setSwitchCheckedSilently(intent.getBooleanExtra("isActive", false));
     };
 
     private final ActivityResultLauncher<String> notificationPermissionLauncher =
@@ -89,30 +87,28 @@ public class MainActivity extends AppCompatActivity implements CompoundButton.On
         logToLogcat(TAG, message);
     }
 
+    private void setSwitchCheckedSilently(boolean checked) {
+        toggleForceDozeSwitch.setOnCheckedChangeListener(null);
+        toggleForceDozeSwitch.setChecked(checked);
+        toggleForceDozeSwitch.setOnCheckedChangeListener(this);
+    }
+
     private void updateToggleState() {
         serviceEnabled = settings.getBoolean("serviceEnabled", false);
-        toggleForceDozeSwitch.setOnCheckedChangeListener(null);
-        toggleForceDozeSwitch.setChecked(serviceEnabled);
-        toggleForceDozeSwitch.setOnCheckedChangeListener(this);
-
-        if (serviceEnabled) {
-            textViewStatus.setText(R.string.service_active);
-        } else {
-            textViewStatus.setText(R.string.service_inactive);
-        }
+        setSwitchCheckedSilently(serviceEnabled);
+        textViewStatus.setText(serviceEnabled ? R.string.service_active : R.string.service_inactive);
         updateHeroCard();
     }
 
     private void updateHeroCard() {
-        MaterialCardView hero = findViewById(R.id.heroCard);
-        if (hero == null) return;
+        if (heroCard == null) return;
         int containerAttr = serviceEnabled
                 ? com.google.android.material.R.attr.colorPrimaryContainer
                 : com.google.android.material.R.attr.colorSecondaryContainer;
         int onContainerAttr = serviceEnabled
                 ? com.google.android.material.R.attr.colorOnPrimaryContainer
                 : com.google.android.material.R.attr.colorOnSecondaryContainer;
-        hero.setCardBackgroundColor(MaterialColors.getColor(this, containerAttr, 0));
+        heroCard.setCardBackgroundColor(MaterialColors.getColor(this, containerAttr, 0));
         int onContainer = MaterialColors.getColor(this, onContainerAttr, 0);
         textViewStatus.setTextColor(onContainer);
         toggleForceDozeSwitch.setTextColor(onContainer);
@@ -137,6 +133,7 @@ public class MainActivity extends AppCompatActivity implements CompoundButton.On
         isSuAvailable = settings.getBoolean("isSuAvailable", false);
         ignoreLockscreenTimeout = settings.getBoolean("ignoreLockscreenTimeout", true);
         toggleForceDozeSwitch = findViewById(R.id.switch1);
+        heroCard = findViewById(R.id.heroCard);
         isDumpPermGranted = Utils.isDumpPermissionGranted(getApplicationContext());
         isWriteSecureSettingsPermGranted = Utils.isSecureSettingsPermissionGranted(getApplicationContext());
         textViewStatus = findViewById(R.id.textView2);
@@ -169,7 +166,6 @@ public class MainActivity extends AppCompatActivity implements CompoundButton.On
         }
 
         updateToggleState();
-        toggleForceDozeSwitch.setOnCheckedChangeListener(this);
 
         shizukuHandler = ShizukuHandler.getInstance(getApplicationContext());
         boolean useShizuku = Utils.isShizukuMode(getApplicationContext());
@@ -187,11 +183,8 @@ public class MainActivity extends AppCompatActivity implements CompoundButton.On
                 }
             }
 
-            if (!Utils.isDeviceRunningOnN() && isDumpPermGranted) {
-                log("android.permission.DUMP already granted and user not on Nougat, skipping setup checks");
-                doAfterSuCheckSetup();
-            } else if (Utils.isDeviceRunningOnN() && isDumpPermGranted && isWriteSecureSettingsPermGranted) {
-                log("android.permission.DUMP & android.permission.WRITE_SECURE_SETTINGS already granted and user on Nougat, skipping setup checks");
+            if (isDumpPermGranted && isWriteSecureSettingsPermGranted) {
+                log("DUMP & WRITE_SECURE_SETTINGS already granted, skipping setup checks");
                 doAfterSuCheckSetup();
             } else if (isShizukuAvailable) {
                 log("Shizuku is available, granting permissions");
@@ -199,7 +192,7 @@ public class MainActivity extends AppCompatActivity implements CompoundButton.On
                 doAfterSuCheckSetup();
             } else {
                 log("Shizuku is not available");
-                toggleForceDozeSwitch.setChecked(false);
+                setSwitchCheckedSilently(false);
                 toggleForceDozeSwitch.setEnabled(false);
                 textViewStatus.setText(R.string.service_disabled);
                 new MaterialAlertDialogBuilder(this)
@@ -208,79 +201,62 @@ public class MainActivity extends AppCompatActivity implements CompoundButton.On
                         .setPositiveButton(getString(R.string.close_button_text), null)
                         .show();
             }
+        } else if (isDumpPermGranted && isWriteSecureSettingsPermGranted) {
+            log("DUMP & WRITE_SECURE_SETTINGS already granted, skipping SU check");
+            doAfterSuCheckSetup();
         } else {
-            if (!Utils.isDeviceRunningOnN() && isDumpPermGranted) {
-                log("android.permission.DUMP already granted and user not on Nougat, skipping SU check");
-                doAfterSuCheckSetup();
-            } else if (Utils.isDeviceRunningOnN() && isDumpPermGranted && isWriteSecureSettingsPermGranted) {
-                log("android.permission.DUMP & android.permission.WRITE_SECURE_SETTINGS already granted and user on Nougat, skipping SU check");
-                doAfterSuCheckSetup();
-            } else {
-                progressDialog = DialogHelper.showProgressDialog(
-                        this,
-                        R.string.please_wait_text,
-                        R.string.requesting_su_access_text);
-                log("Check if SU is available, and request SU permission if it is");
-                AppExecutors.runAsync(
-                        ShellHelper::checkRootAccess,
-                        result -> {
-                            DialogHelper.dismissSafely(progressDialog);
-                            if (isFinishing() || isDestroyed()) {
-                                return;
+            progressDialog = DialogHelper.showProgressDialog(
+                    this,
+                    R.string.please_wait_text,
+                    R.string.requesting_su_access_text);
+            log("Check if SU is available, and request SU permission if it is");
+            AppExecutors.runAsync(
+                    ShellHelper::checkRootAccess,
+                    result -> {
+                        DialogHelper.dismissSafely(progressDialog);
+                        if (isFinishing() || isDestroyed()) {
+                            return;
+                        }
+                        isSuAvailable = Boolean.TRUE.equals(result);
+                        updateEnableDozeUnsupportedButton();
+                        log("SU available: " + isSuAvailable);
+                        findViewById(R.id.rootBanner).setVisibility(isSuAvailable ? View.GONE : View.VISIBLE);
+                        if (isSuAvailable) {
+                            log("Phone is rooted and SU permission granted");
+                            settings.edit().putBoolean("isSuAvailable", true).apply();
+                            String pkg = getPackageName();
+                            if (!Utils.isDumpPermissionGranted(getApplicationContext())) {
+                                executeCommand("pm grant " + pkg + " android.permission.DUMP");
                             }
-                            isSuAvailable = Boolean.TRUE.equals(result);
-                            updateEnableDozeUnsupportedButton();
-                            log("SU available: " + isSuAvailable);
-                            findViewById(R.id.rootBanner).setVisibility(isSuAvailable ? View.GONE : View.VISIBLE);
-                            if (isSuAvailable) {
-                                log("Phone is rooted and SU permission granted");
-                                settings.edit().putBoolean("isSuAvailable", true).apply();
-                                if (!Utils.isDumpPermissionGranted(getApplicationContext())) {
-                                    log("Granting android.permission.DUMP to com.akylas.enforcedoze");
-                                    executeCommand("pm grant com.akylas.enforcedoze android.permission.DUMP");
-                                }
-                                if (!Utils.isReadPhoneStatePermissionGranted(getApplicationContext())) {
-                                    log("Granting android.permission.READ_PHONE_STATE to com.akylas.enforcedoze");
-                                    executeCommand("pm grant com.akylas.enforcedoze android.permission.READ_PHONE_STATE");
-                                }
-                                if (!Utils.isSecureSettingsPermissionGranted(getApplicationContext()) && Utils.isDeviceRunningOnN()) {
-                                    log("Granting android.permission.WRITE_SECURE_SETTINGS to com.akylas.enforcedoze");
-                                    executeCommand("pm grant com.akylas.enforcedoze android.permission.WRITE_SECURE_SETTINGS");
-                                }
-                                if (serviceEnabled) {
-                                    toggleForceDozeSwitch.setChecked(true);
-                                    if (!Utils.isMyServiceRunning(ForceDozeService.class, MainActivity.this)) {
-                                        log("Starting ForceDozeService");
-                                        Utils.startForceDozeService(MainActivity.this);
-                                    } else {
-                                        log("Service already running");
-                                    }
+                            if (!Utils.isReadPhoneStatePermissionGranted(getApplicationContext())) {
+                                executeCommand("pm grant " + pkg + " android.permission.READ_PHONE_STATE");
+                            }
+                            if (!Utils.isSecureSettingsPermissionGranted(getApplicationContext())) {
+                                executeCommand("pm grant " + pkg + " android.permission.WRITE_SECURE_SETTINGS");
+                            }
+                            if (serviceEnabled) {
+                                setSwitchCheckedSilently(true);
+                                if (!Utils.isMyServiceRunning(ForceDozeService.class, MainActivity.this)) {
+                                    log("Starting ForceDozeService");
+                                    Utils.startForceDozeService(MainActivity.this);
                                 } else {
-                                    log("Service not enabled");
+                                    log("Service already running");
                                 }
                             } else {
-                                log("SU permission denied or not available");
-                                toggleForceDozeSwitch.setChecked(false);
-                                toggleForceDozeSwitch.setEnabled(false);
-                                textViewStatus.setText(R.string.service_disabled);
-                                settings.edit().putBoolean("isSuAvailable", false).apply();
-                                showRootBanner();
+                                log("Service not enabled");
                             }
-                        },
-                        e -> {
-                            DialogHelper.dismissSafely(progressDialog);
-                            if (isFinishing() || isDestroyed()) {
-                                return;
-                            }
-                            Log.e(TAG, "Error querying SU: " + e.getMessage());
-                            log("SU permission denied or not available");
-                            toggleForceDozeSwitch.setChecked(false);
-                            toggleForceDozeSwitch.setEnabled(false);
-                            textViewStatus.setText(R.string.service_disabled);
-                            settings.edit().putBoolean("isSuAvailable", false).apply();
-                            showRootBanner();
-                        });
-            }
+                        } else {
+                            handleSuUnavailable();
+                        }
+                    },
+                    e -> {
+                        DialogHelper.dismissSafely(progressDialog);
+                        if (isFinishing() || isDestroyed()) {
+                            return;
+                        }
+                        Log.e(TAG, "Error querying SU: " + e.getMessage());
+                        handleSuUnavailable();
+                    });
         }
 
         if (Utils.isLockscreenTimeoutValueTooHigh(getContentResolver()) && !ignoreLockscreenTimeout) {
@@ -290,6 +266,15 @@ public class MainActivity extends AppCompatActivity implements CompoundButton.On
                     .setActionTextColor(Color.RED)
                     .show();
         }
+    }
+
+    private void handleSuUnavailable() {
+        log("SU permission denied or not available");
+        setSwitchCheckedSilently(false);
+        toggleForceDozeSwitch.setEnabled(false);
+        textViewStatus.setText(R.string.service_disabled);
+        settings.edit().putBoolean("isSuAvailable", false).apply();
+        showRootBanner();
     }
 
     @Override
@@ -333,28 +318,23 @@ public class MainActivity extends AppCompatActivity implements CompoundButton.On
 
     @Override
     protected void onDestroy() {
-        super.onDestroy();
         DialogHelper.dismissSafely(progressDialog);
         LocalEvents.unregister(LocalEvents.ACTION_UPDATE_STATE_FROM_TILE, updateStateFromTileListener);
         if (shizukuHandler != null) {
             shizukuHandler.removePermissionResultListener();
         }
+        super.onDestroy();
     }
 
     public void doAfterSuCheckSetup() {
         if (serviceEnabled) {
-            toggleForceDozeSwitch.setChecked(true);
+            setSwitchCheckedSilently(true);
             textViewStatus.setText(R.string.service_active);
             if (!Utils.isMyServiceRunning(ForceDozeService.class, MainActivity.this)) {
                 log("Starting ForceDozeService");
                 Utils.startForceDozeService(this);
             } else {
                 log("Service already running");
-            }
-            boolean useShizuku = Utils.isShizukuMode(getApplicationContext());
-            if (isSuAvailable || (useShizuku && isShizukuAvailable)) {
-                executeCommand("chmod 664 /data/data/com.akylas.enforcedoze/shared_prefs/com.akylas.enforcedoze_preferences.xml");
-                executeCommand("chmod 755 /data/data/com.akylas.enforcedoze/shared_prefs");
             }
         } else {
             textViewStatus.setText(R.string.service_inactive);
@@ -364,15 +344,13 @@ public class MainActivity extends AppCompatActivity implements CompoundButton.On
 
     private void updateEnableDozeUnsupportedButton() {
         if (btnEnableDozeUnsupported == null) return;
-        boolean unsupported = !isDozeEnabledByOEM && !(Utils.isDeviceRunningOnN() && !isSuAvailable);
+        boolean unsupported = !isDozeEnabledByOEM && isSuAvailable;
         btnEnableDozeUnsupported.setVisibility(unsupported ? View.VISIBLE : View.GONE);
     }
 
     @Override
     public void onCheckedChanged(CompoundButton compoundButton, boolean isChecked) {
-        editor = settings.edit();
-        editor.putBoolean("serviceEnabled", isChecked);
-        editor.apply();
+        settings.edit().putBoolean("serviceEnabled", isChecked).apply();
         serviceEnabled = isChecked;
         if (isChecked) {
             textViewStatus.setText(R.string.service_active);
@@ -389,17 +367,14 @@ public class MainActivity extends AppCompatActivity implements CompoundButton.On
             }
         }
         updateHeroCard();
-
-        if (Utils.isDeviceRunningOnN()) {
-            TileService.requestListeningState(this, new ComponentName(this, ForceDozeTileService.class.getName()));
-        }
+        Utils.updateTileState(this);
     }
 
     public void showDozeTunablesActivity() {
         if (serviceEnabled) {
             new MaterialAlertDialogBuilder(this)
-                    .setTitle("Warning")
-                    .setMessage("Modified Doze tunables will be overridden when not using root, as ForceDoze overrides Doze tunables by default in order to put your device immediately into Doze mode.\n\nAre you sure you want to continue?")
+                    .setTitle(R.string.warning_title)
+                    .setMessage(R.string.tunables_override_warning)
                     .setPositiveButton(getString(R.string.yes_button_text), (dialogInterface, i) -> {
                         dialogInterface.dismiss();
                         startActivity(new Intent(MainActivity.this, DozeTunablesActivity.class));
@@ -418,12 +393,9 @@ public class MainActivity extends AppCompatActivity implements CompoundButton.On
                 .setPositiveButton(getString(R.string.close_button_text), (dialogInterface, i) -> dialogInterface.dismiss())
                 .setNegativeButton(getString(R.string.enable_doze_button_text), (dialogInterface, i) -> {
                     executeCommand("setprop persist.sys.doze_powersave true");
-                    if (Utils.isDeviceRunningOnN() && isSuAvailable) {
+                    if (isSuAvailable) {
                         executeCommandWithRoot("dumpsys deviceidle disable all");
                         executeCommandWithRoot("dumpsys deviceidle enable all");
-                    } else if (!Utils.isDeviceRunningOnN()) {
-                        executeCommand("dumpsys deviceidle disable");
-                        executeCommand("dumpsys deviceidle enable");
                     }
                     dialogInterface.dismiss();
                 })

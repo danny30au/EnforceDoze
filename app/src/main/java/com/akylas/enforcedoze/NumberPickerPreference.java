@@ -1,7 +1,6 @@
 package com.akylas.enforcedoze;
 
 import android.content.Context;
-import android.content.DialogInterface;
 import android.os.Parcel;
 import android.os.Parcelable;
 import android.util.AttributeSet;
@@ -18,7 +17,7 @@ import androidx.preference.Preference;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
 public class NumberPickerPreference extends Preference implements
-        Preference.OnPreferenceClickListener, DialogInterface.OnClickListener, View.OnClickListener {
+        Preference.OnPreferenceClickListener, View.OnClickListener {
     private static final boolean DEFAULT_BIND_SUMMARY = true;
     private static final int DEFAULT_MAX = 10;
     private static final int DEFAULT_MIN = 0;
@@ -65,7 +64,7 @@ public class NumberPickerPreference extends Preference implements
         }
 
         if (mTitle == null) {
-            mTitle = "Choose delay (minutes)";
+            mTitle = context.getString(R.string.doze_delay_setting_title);
         }
         if (mMax < mMin) {
             throw new AssertionError("max value must be > min value");
@@ -106,17 +105,27 @@ public class NumberPickerPreference extends Preference implements
 
         SavedState myState = (SavedState) state;
         super.onRestoreInstanceState(myState.getSuperState());
-
-        if (mPicker != null) {
-            mPicker.setValue(myState.value);
-        }
         mCurrentValue = myState.value;
+        syncPickerValue();
     }
 
     @Override
     public boolean onPreferenceClick(@NonNull Preference preference) {
         showDialog();
         return true;
+    }
+
+    private void syncPickerValue() {
+        if (mPicker == null) {
+            return;
+        }
+        if (mStep > 1 && mValues != null) {
+            int index = Math.max(0, Math.min(mValues.length - 1, (mCurrentValue - mMin) / mStep));
+            mPicker.setValue(index);
+        } else {
+            int clamped = Math.max(mMin, Math.min(mMax, mCurrentValue));
+            mPicker.setValue(clamped);
+        }
     }
 
     private void showDialog() {
@@ -126,22 +135,15 @@ public class NumberPickerPreference extends Preference implements
             mPicker = view.findViewById(R.id.number_picker);
             if (mStep > 1) {
                 mValues = new String[(mMax - mMin) / mStep + 1];
-                int selectedIndex = 0;
                 for (int i = 0; i < mValues.length; i++) {
-                    int value = mMin + mStep * i;
-                    if (value == mCurrentValue) {
-                        selectedIndex = i;
-                    }
-                    mValues[i] = Integer.toString(value);
+                    mValues[i] = Integer.toString(mMin + mStep * i);
                 }
                 mPicker.setMinValue(0);
                 mPicker.setMaxValue((mMax - mMin) / mStep);
                 mPicker.setDisplayedValues(mValues);
-                mPicker.setValue(selectedIndex);
             } else {
                 mPicker.setMaxValue(mMax);
                 mPicker.setMinValue(mMin);
-                mPicker.setValue(mCurrentValue);
             }
 
             Button saveButton = view.findViewById(R.id.btn_save);
@@ -155,6 +157,7 @@ public class NumberPickerPreference extends Preference implements
             mDialog.setCanceledOnTouchOutside(true);
         }
 
+        syncPickerValue();
         mDialog.show();
     }
 
@@ -169,19 +172,11 @@ public class NumberPickerPreference extends Preference implements
         persistInt(value);
     }
 
-    @Override
-    public void onClick(DialogInterface dialog, int which) {
-        if (DialogInterface.BUTTON_POSITIVE == which) {
-            save(getValue());
-        }
-    }
-
     public int getValue() {
         if (mStep == 1) {
             return mPicker.getValue();
-        } else {
-            return Integer.parseInt(mValues[mPicker.getValue()]);
         }
+        return Integer.parseInt(mValues[mPicker.getValue()]);
     }
 
     @Override
@@ -211,7 +206,7 @@ public class NumberPickerPreference extends Preference implements
         }
 
         public static final Parcelable.Creator<SavedState> CREATOR =
-                new Parcelable.Creator<SavedState>() {
+                new Parcelable.Creator<>() {
                     @Override
                     public SavedState createFromParcel(Parcel in) {
                         return new SavedState(in);

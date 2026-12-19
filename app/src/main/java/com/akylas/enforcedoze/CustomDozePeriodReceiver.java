@@ -7,7 +7,7 @@ import android.content.Context;
 import android.content.Intent;
 
 public class CustomDozePeriodReceiver extends BroadcastReceiver {
-    public static String TAG = "EnforceDoze";
+    private static final String TAG = "EnforceDoze";
 
     private static void log(String message) {
         logToLogcat(TAG, message);
@@ -15,6 +15,9 @@ public class CustomDozePeriodReceiver extends BroadcastReceiver {
 
     @Override
     public void onReceive(Context context, Intent intent) {
+        if (intent == null || !Utils.ACTION_CUSTOM_DOZE_PERIOD_BOUNDARY.equals(intent.getAction())) {
+            return;
+        }
         log("Custom Doze period boundary received");
         Utils.applyForceDozeSchedule(context);
     }

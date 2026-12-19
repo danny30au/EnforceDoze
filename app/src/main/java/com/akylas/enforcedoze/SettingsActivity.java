@@ -113,12 +113,18 @@ public class SettingsActivity extends AppCompatActivity implements PreferenceFra
 
     public static class SettingsFragment extends PreferenceFragmentCompat implements SharedPreferences.OnSharedPreferenceChangeListener {
 
-        static boolean isSuAvailable = false;
-        boolean isShizukuAvailable = false;
-        private static Boolean cachedRootEnabled = null;
+        private static final Set<String> IGNORED_RELOAD_KEYS = Collections.singleton("dozeUsageDataAdvanced");
+
+        private boolean isSuAvailable = false;
+        private boolean isShizukuAvailable = false;
         private ShizukuHandler shizukuHandler;
         private SharedPreferences sharedPreferences;
         private AlertDialog progressDialog;
+
+        private final ShizukuHandler.OnAvailabilityChangeListener shizukuListener = available -> {
+            isShizukuAvailable = available;
+            toggleRootFeatures(isShizukuAvailable || isSuAvailable);
+        };
 
         private final ActivityResultLauncher<String> notificationPermissionLauncher =
                 registerForActivityResult(new ActivityResultContracts.RequestPermission(), granted -> {
@@ -153,15 +159,15 @@ public class SettingsActivity extends AppCompatActivity implements PreferenceFra
         }
 
         private void removeIconSpace(PreferenceGroup group) {
+            int tint = MaterialColors.getColor(requireContext(), com.google.android.material.R.attr.colorOnSurfaceVariant, 0);
             for (int i = 0; i < group.getPreferenceCount(); i++) {
                 Preference pref = group.getPreference(i);
                 pref.setIconSpaceReserved(false);
                 if (pref.getIcon() != null && !"sponsorProject".equals(pref.getKey())) {
-                    int tint = MaterialColors.getColor(requireContext(), com.google.android.material.R.attr.colorOnSurfaceVariant, 0);
                     pref.setIcon(tintedIcon(pref.getIcon(), tint));
                 }
-                if (pref instanceof PreferenceGroup) {
-                    removeIconSpace((PreferenceGroup) pref);
+                if (pref instanceof PreferenceGroup subGroup) {
+                    removeIconSpace(subGroup);
                 }
             }
         }
@@ -188,8 +194,8 @@ public class SettingsActivity extends AppCompatActivity implements PreferenceFra
 
         @Override
         public void onDisplayPreferenceDialog(@NonNull Preference preference) {
-            if (preference instanceof ListPreference) {
-                showListPreferenceDialog((ListPreference) preference);
+            if (preference instanceof ListPreference listPreference) {
+                showListPreferenceDialog(listPreference);
             } else {
                 super.onDisplayPreferenceDialog(preference);
             }
@@ -257,19 +263,19 @@ public class SettingsActivity extends AppCompatActivity implements PreferenceFra
 
         @Override
         public void onDestroy() {
-            super.onDestroy();
             DialogHelper.dismissSafely(progressDialog);
             if (sharedPreferences != null) {
                 sharedPreferences.unregisterOnSharedPreferenceChangeListener(this);
             }
+            if (shizukuHandler != null) {
+                shizukuHandler.removeAvailabilityChangeListener(shizukuListener);
+            }
+            super.onDestroy();
         }
 
         private void initializeShizuku() {
             shizukuHandler.checkShizukuAvailability();
-            shizukuHandler.setOnAvailibilityChangeListener(value -> {
-                isShizukuAvailable = value;
-                toggleRootFeatures(isShizukuAvailable || isSuAvailable);
-            });
+            shizukuHandler.addAvailabilityChangeListener(shizukuListener);
             isShizukuAvailable = shizukuHandler.isShizukuAvailable();
             log("Shizuku mode enabled, available: " + isShizukuAvailable);
         }
@@ -277,6 +283,9 @@ public class SettingsActivity extends AppCompatActivity implements PreferenceFra
         @Override
         public void onCreatePreferences(@Nullable Bundle savedInstanceState, String rootKey) {
             Context context = requireContext();
+            sharedPreferences = PreferenceManager.getDefaultSharedPreferences(context);
+            isSuAvailable = sharedPreferences.getBoolean("isSuAvailable", false);
+
             shizukuHandler = ShizukuHandler.getInstance(context);
             boolean useShizuku = Utils.isShizukuMode(context);
             isShizukuAvailable = false;
@@ -286,11 +295,8 @@ public class SettingsActivity extends AppCompatActivity implements PreferenceFra
 
             setPreferencesFromResource(R.xml.prefs, rootKey);
             removeIconSpace(getPreferenceScreen());
-
-            sharedPreferences = PreferenceManager.getDefaultSharedPreferences(context);
             sharedPreferences.registerOnSharedPreferenceChangeListener(this);
 
-            // Probe root availability asynchronously to enable privileged preferences
             if (useShizuku && isShizukuAvailable) {
                 toggleRootFeatures(true);
             } else {
@@ -337,8 +343,7 @@ public class SettingsActivity extends AppCompatActivity implements PreferenceFra
                     } else {
                         toggleRootFeatures(isSuAvailable);
                     }
-                    boolean serviceEnabled = sharedPreferences.getBoolean("serviceEnabled", false);
-                    if (serviceEnabled) {
+                    if (sharedPreferences.getBoolean("serviceEnabled", false)) {
                         Utils.stopForceDozeService(ctx);
                         Utils.startForceDozeService(ctx);
                     }
@@ -371,8 +376,9 @@ public class SettingsActivity extends AppCompatActivity implements PreferenceFra
                         return true;
                     }
                     if (isSuAvailable || isShizukuAvailable) {
-                        log("Granting android.permission.READ_PHONE_STATE to com.akylas.enforcedoze");
-                        executeCommand("pm grant com.akylas.enforcedoze android.permission.READ_PHONE_STATE");
+                        String pkg = requireContext().getPackageName();
+                        log("Granting android.permission.READ_PHONE_STATE to " + pkg);
+                        executeCommand("pm grant " + pkg + " android.permission.READ_PHONE_STATE");
                         return true;
                     } else {
                         log("SU permission denied or not available");
@@ -409,9 +415,7 @@ public class SettingsActivity extends AppCompatActivity implements PreferenceFra
                                 .setPositiveButton(getString(R.string.open_button_text), (dialogInterface, i) -> {
                                     Intent settingsIntent = new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
                                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                                        settingsIntent.putExtra(Settings.EXTRA_APP_PACKAGE, requireContext().getPackageName());
-                                    }
+                                    settingsIntent.putExtra(Settings.EXTRA_APP_PACKAGE, requireContext().getPackageName());
                                     startActivity(settingsIntent);
                                     dialogInterface.dismiss();
                                 })
@@ -447,9 +451,7 @@ public class SettingsActivity extends AppCompatActivity implements PreferenceFra
                 });
             }
 
-            if (cachedRootEnabled != null) {
-                toggleRootFeatures(cachedRootEnabled);
-            }
+            toggleRootFeatures(isSuAvailable || isShizukuAvailable);
 
             Preference dozeDelay = findPreference("dozeEnterDelay");
             if (dozeDelay != null) {
@@ -605,7 +607,7 @@ public class SettingsActivity extends AppCompatActivity implements PreferenceFra
         }
 
         private ArrayList<String> getSortedCustomDozePeriods(SharedPreferences sharedPreferences) {
-            Set<String> periodSet = sharedPreferences.getStringSet("customDozePeriods", new LinkedHashSet<>());
+            Set<String> periodSet = sharedPreferences.getStringSet("customDozePeriods", Collections.emptySet());
             ArrayList<String> periods = new ArrayList<>(periodSet);
             Collections.sort(periods);
             return periods;
@@ -644,6 +646,7 @@ public class SettingsActivity extends AppCompatActivity implements PreferenceFra
 
         public void resetForceDoze() {
             Context context = requireContext();
+            String pkg = context.getPackageName();
             log("Starting ForceDoze reset procedure");
             if (Utils.isMyServiceRunning(ForceDozeService.class, context)) {
                 log("Stopping ForceDozeService");
@@ -652,21 +655,16 @@ public class SettingsActivity extends AppCompatActivity implements PreferenceFra
             log("Enabling sensors, just in case they are disabled");
             executeCommand("dumpsys sensorservice enable");
             log("Disabling and re-enabling Doze mode");
-            if (Utils.isDeviceRunningOnN()) {
-                executeCommand("dumpsys deviceidle disable all");
-                executeCommand("dumpsys deviceidle enable all");
-            } else {
-                executeCommand("dumpsys deviceidle disable");
-                executeCommand("dumpsys deviceidle enable");
-            }
+            executeCommand("dumpsys deviceidle disable all");
+            executeCommand("dumpsys deviceidle enable all");
             log("Resetting app preferences");
             PreferenceManager.getDefaultSharedPreferences(context).edit().clear().apply();
             log("Trying to revoke permissions");
-            executeCommand("pm revoke com.akylas.enforcedoze android.permission.DUMP");
-            executeCommand("pm revoke com.akylas.enforcedoze android.permission.READ_LOGS");
-            executeCommand("pm revoke com.akylas.enforcedoze android.permission.READ_PHONE_STATE");
-            executeCommand("pm revoke com.akylas.enforcedoze android.permission.WRITE_SECURE_SETTINGS");
-            executeCommand("pm revoke com.akylas.enforcedoze android.permission.WRITE_SETTINGS");
+            executeCommand("pm revoke " + pkg + " android.permission.DUMP");
+            executeCommand("pm revoke " + pkg + " android.permission.READ_LOGS");
+            executeCommand("pm revoke " + pkg + " android.permission.READ_PHONE_STATE");
+            executeCommand("pm revoke " + pkg + " android.permission.WRITE_SECURE_SETTINGS");
+            executeCommand("pm revoke " + pkg + " android.permission.WRITE_SETTINGS");
             log("ForceDoze reset procedure complete");
             new MaterialAlertDialogBuilder(context)
                     .setTitle(getString(R.string.reset_complete_dialog_title))
@@ -685,12 +683,10 @@ public class SettingsActivity extends AppCompatActivity implements PreferenceFra
         }
 
         public void toggleRootFeatures(final boolean enabled) {
-            cachedRootEnabled = enabled;
             AppExecutors.runOnMain(() -> {
                 if (!isAdded() || getContext() == null) {
                     return;
                 }
-                Context ctx = getContext();
                 setPreferenceState(findPreference("turnOffDataInDoze"), enabled, R.string.disable_data_during_doze_setting_summary);
                 setPreferenceState(findPreference("blacklistAppNotifications"), enabled, R.string.notif_blocklist_setting_summary);
                 setPreferenceState(findPreference("blacklistApps"), enabled, R.string.app_blocklist_setting_summary);
@@ -708,23 +704,6 @@ public class SettingsActivity extends AppCompatActivity implements PreferenceFra
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     setPreferenceState(findPreference("turnOffWiFiInDoze"), enabled, R.string.disable_wifi_during_doze_setting_summary);
-                    if (!enabled) {
-                        PreferenceManager.getDefaultSharedPreferences(ctx)
-                                .edit()
-                                .putBoolean("turnOffWiFiInDoze", false)
-                                .apply();
-                    }
-                }
-                if (!enabled) {
-                    PreferenceManager.getDefaultSharedPreferences(ctx)
-                            .edit()
-                            .putBoolean("turnOnBatterySaverInDoze", false)
-                            .putBoolean("turnOffAllSensorsInDoze", false)
-                            .putBoolean("turnOffBiometricsInDoze", false)
-                            .putBoolean("turnOnAirplaneInDoze", false)
-                            .putBoolean("turnOffBluetoothInDoze", false)
-                            .putBoolean("turnOffGPSInDoze", false)
-                            .apply();
                 }
             });
         }
@@ -749,7 +728,9 @@ public class SettingsActivity extends AppCompatActivity implements PreferenceFra
 
         @Override
         public void onSharedPreferenceChanged(SharedPreferences prefs, @Nullable String key) {
-            if (!isAdded()) return;
+            if (!isAdded() || (key != null && IGNORED_RELOAD_KEYS.contains(key))) {
+                return;
+            }
             if ("customDozePeriods".equals(key)) {
                 updateCustomDozePeriodsSummary(findPreference("customDozePeriods"), prefs);
             }

@@ -35,11 +35,10 @@
 
     <!-- Shizuku permission -->
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
-    <uses-sdk tools:overrideLibrary="rikka.shizuku.api" />
 
     <application
         android:name="com.akylas.enforcedoze.MyApplication"
-        android:allowBackup="true"
+        android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
@@ -147,8 +146,7 @@
             android:exported="true"
             android:icon="@drawable/ic_power_settings_new_white_24dp"
             android:label="@string/tile_label"
-            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
-            tools:targetApi="n">
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
@@ -162,8 +160,7 @@
             android:exported="true"
             android:icon="@drawable/ic_airplane_white_24dp"
             android:label="@string/airplane_tile_label"
-            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
-            tools:targetApi="n">
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
@@ -184,47 +181,47 @@
         <activity
             android:name="com.akylas.enforcedoze.DozeStatsActivity"
             android:exported="false"
-            android:label="Doze battery stats (old)" />
+            android:label="@string/activity_label_stats_compact" />
         <activity
             android:name="com.akylas.enforcedoze.DozeBatteryStatsActivity"
             android:exported="false"
-            android:label="Doze battery stats" />
+            android:label="@string/doze_stats_menu_item" />
         <activity
             android:name="com.akylas.enforcedoze.WhitelistAppsActivity"
             android:exported="false"
-            android:label="Whitelist" />
+            android:label="@string/whitelist_apps_setting_text" />
         <activity
             android:name="com.akylas.enforcedoze.BlockNotificationsActivity"
             android:exported="false"
-            android:label="Doze Notifications blocklist" />
+            android:label="@string/notif_blocklist_setting_title" />
         <activity
             android:name="com.akylas.enforcedoze.BlockAppsActivity"
             android:exported="false"
-            android:label="Doze App blocklist" />
+            android:label="@string/app_blocklist_setting_title" />
         <activity
             android:name="com.akylas.enforcedoze.SettingsActivity"
             android:exported="false"
-            android:label="Settings" />
+            android:label="@string/settings_menu_item" />
         <activity
             android:name="com.akylas.enforcedoze.LogActivity"
             android:exported="false"
-            android:label="Debug log" />
+            android:label="@string/show_app_logs_setting_title" />
         <activity
             android:name="com.akylas.enforcedoze.PackageChooserActivity"
             android:exported="false"
-            android:label="Package chooser" />
+            android:label="@string/activity_label_package_chooser" />
         <activity
             android:name="com.akylas.enforcedoze.AboutAppActivity"
             android:exported="false"
-            android:label="About" />
+            android:label="@string/about_forcedoze_setting_title" />
         <activity
             android:name="com.akylas.enforcedoze.TaskerBroadcastsActivity"
             android:exported="false"
-            android:label="Tasker broadcasts" />
+            android:label="@string/tasker_broadcast_setting_title" />
         <activity
             android:name="com.akylas.enforcedoze.DozeTunablesActivity"
             android:exported="false"
-            android:label="Doze Tunables" />
+            android:label="@string/btn_doze_tunables" />
         <activity
             android:name="com.akylas.enforcedoze.RequestIgnoreBatteryActivity"
             android:exported="false"

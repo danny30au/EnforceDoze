@@ -24,7 +24,7 @@
     <string name="lockscreen_timeout_dialog_text_p4">" mins have passed. This also means EnforceDoze will wait "</string>
     <string name="lockscreen_timeout_dialog_text_p5">"for "</string>
     <string name="lockscreen_timeout_dialog_text_p6">" mins before making your device enter Doze mode by using a temporary wake lock. If you want EnforceDoze to make the device enter Doze mode faster, consider reducing the lockscreen timeout to Immediately in your device's Security Settings. If you want EnforceDoze to make the device enter Doze mode regardless of the lockscreen timeout, turn on 'Ignore lockscreen timeout' option in EnforceDoze Settings."</string>
-    <string name="how_doze_works_dialog_text">How Doze mode works on your device:\n\nIf a user leaves a device unplugged and stationary for a period of time (30 mins), with the screen off, the device enters Doze mode. In Doze mode, the system attempts to conserve battery by restricting apps\' access to network and CPU-intensive services. It also prevents apps from accessing the network and defers their jobs, syncs, and standard alarms\n\nPeriodically, the system exits Doze for a brief time to let apps complete their deferred activities. During this maintenance window, the system runs all pending syncs, jobs, and alarms, and lets apps access the network\n\nAt the conclusion of each maintenance window, the system again enters Doze, suspending network access and deferring jobs, syncs, and alarms. Over time, the system schedules maintenance windows less and less frequently, helping to reduce battery consumption in cases of longer-term inactivity when the device is not connected to a charger.\n\nAs soon as the user wakes the device by moving it, turning on the screen, or connecting a charger, the system exits Doze and all apps return to normal activity\n\nHow EnforceDoze works:\n\nEnforceDoze makes the device enter Doze mode immediately after screen off (or after a user specified delay), instead of waiting for 30 mins for the device to become stationary. On top of that, EnforceDoze also turns of the device\'s motion sensors, so Doze doesn\'t deactivate if you move your device. Doze will only deactivate during a maintenance window (as explained above) or when you turn on your screen, which means your device will stay in Doze mode for a much longer time even if the device\'s screen is off and the device is not stationary, which means the battery savings will be a lot higher than normal Doze.</string>
+    <string name="how_doze_works_dialog_text">How Doze mode works on your device:\n\nIf a user leaves a device unplugged and stationary for a period of time (30 mins), with the screen off, the device enters Doze mode. In Doze mode, the system attempts to conserve battery by restricting apps\' access to network and CPU-intensive services. It also prevents apps from accessing the network and defers their jobs, syncs, and standard alarms\n\nPeriodically, the system exits Doze for a brief time to let apps complete their deferred activities. During this maintenance window, the system runs all pending syncs, jobs, and alarms, and lets apps access the network\n\nAt the conclusion of each maintenance window, the system again enters Doze, suspending network access and deferring jobs, syncs, and alarms. Over time, the system schedules maintenance windows less and less frequently, helping to reduce battery consumption in cases of longer-term inactivity when the device is not connected to a charger.\n\nAs soon as the user wakes the device by moving it, turning on the screen, or connecting a charger, the system exits Doze and all apps return to normal activity\n\nHow EnforceDoze works:\n\nEnforceDoze makes the device enter Doze mode immediately after screen off (or after a user specified delay), instead of waiting for 30 mins for the device to become stationary. On top of that, EnforceDoze also turns off the device\'s motion sensors, so Doze doesn\'t deactivate if you move your device. Doze will only deactivate during a maintenance window (as explained above) or when you turn on your screen, which means your device will stay in Doze mode for a much longer time even if the device\'s screen is off and the device is not stationary, which means the battery savings will be a lot higher than normal Doze.</string>
     <string name="error_text">Error</string>
     <string name="please_wait_text">Please wait</string>
     <string name="requesting_su_access_text">Requesting SU access...</string>
@@ -40,7 +40,7 @@
     <string name="disable_motion_sensors_setting_title">Disable motion sensors on screen off</string>
     <string name="disable_motion_sensors_setting_summary">Disable device motion sensors when the device goes into Doze mode</string>
     <string name="disable_all_sensors_setting_title">Disable all sensors on screen off</string>
-    <string name="disable_all_sensors_setting_summary">Disable seall sensors when the device goes into Doze mode (motion, camera...)</string>
+    <string name="disable_all_sensors_setting_summary">Disable all sensors when the device goes into Doze mode (motion, camera...)</string>
     <string name="enable_battery_saver_setting_title">Turn on Battery Saver on screen off</string>
     <string name="enable_battery_saver_setting_summary">Turn on Battery Saver while the device is in Doze mode</string>
     <string name="enable_airplane_setting_title">Turn on Airplane on screen off</string>
@@ -105,7 +105,7 @@
     <string name="cleared_text">Cleared</string>
     <string name="doze_battery_stats_clear_msg">Doze battery stats was successfully cleared!</string>
     <string name="reset_complete_dialog_title">Reset complete</string>
-    <string name="reset_complete_dialog_text">EnforceDoze has resetted itself. The following changes were made: \n\n1) Stop EnforceDoze service\n2) Re-enable sensors, just in case they are disabled\n3) Disable and re-enable Doze mode, to ensure Doze mode is turned on properly\n4) Reset app preferences\n5) Revoke DUMP, WRITE_SECURE_SETTINGS, READ_PHONE_STATE, WRITE_SETTINGS, READ_LOGS (if granted) permission\n\nIt is recommended that you restart your device. The app will restart now!</string>
+    <string name="reset_complete_dialog_text">EnforceDoze has reset itself. The following changes were made: \n\n1) Stop EnforceDoze service\n2) Re-enable sensors, just in case they are disabled\n3) Disable and re-enable Doze mode, to ensure Doze mode is turned on properly\n4) Reset app preferences\n5) Revoke DUMP, WRITE_SECURE_SETTINGS, READ_PHONE_STATE, WRITE_SETTINGS, READ_LOGS (if granted) permission\n\nIt is recommended that you restart your device. The app will restart now!</string>
     <string name="doze_delay_warning_dialog_title">Warning</string>
     <string name="doze_delay_warning_dialog_text">Doze Delay value is currently too high and may have a negative effect on battery life. Make sure to test the effects of the delay on battery life and consider reducing the delay if there is a noticeable drop in battery life.</string>
     <string name="forcedoze_reset_initial_dialog_title">Do you want to reset?</string>
@@ -172,8 +172,8 @@
     <string name="ignore_current_app_setting_title">Whitelist Current app</string>
     <string name="ignore_current_app_setting_summary">Currently focused app will be whitelisted even if in block list</string>
 
-    <string name="notification_channel_tips_name">Informations</string>
-    <string name="notification_channel_tips_description">Informations about compatibility problems</string>
+    <string name="notification_channel_tips_name">Information</string>
+    <string name="notification_channel_tips_description">Information about compatibility problems</string>
 
     <string name="notification_channel_silent_name">Silent Service</string>
     <string name="notification_channel_silent_description">Minimal notification for foreground service</string>
@@ -269,4 +269,21 @@
     <string name="settings_summary_periods">Custom periods: %1$d</string>
     <string name="duration_seconds_short">%1$d s</string>
     <string name="tunables_no_root_banner_title">Root not available</string>
+    <string name="activity_label_stats_compact">Doze battery stats (compact)</string>
+    <string name="activity_label_package_chooser">Package chooser</string>
+    <string name="save_button_text">Save</string>
+    <string name="system_package">System package</string>
+    <string name="tile_label_on">EnforceDoze on</string>
+    <string name="tile_label_off">EnforceDoze off</string>
+    <string name="warning_title">Warning</string>
+    <string name="tunables_override_warning">Modified Doze tunables will be overridden when not using root, as ForceDoze overrides Doze tunables by default in order to put your device immediately into Doze mode.\n\nAre you sure you want to continue?</string>
+    <string name="copied_broadcast_toast">Copied broadcast!</string>
+    <string name="back_content_description">Back</string>
+    <string name="invalid_package_name_error">Please enter a valid Android package name.</string>
+    <string name="no_log_data_toast">No log data available to share</string>
+    <string name="fetching_log_message">Requesting access and fetching log…</string>
+    <string name="unable_to_get_logcat">Unable to get logcat</string>
+    <string name="log_write_error_toast">Failed to save log file</string>
+    <string name="share_command_content_description">Share command</string>
+    <string name="copy_command_content_description">Copy command</string>
 </resources>

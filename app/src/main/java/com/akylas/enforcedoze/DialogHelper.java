@@ -32,6 +32,7 @@ public final class DialogHelper {
         void onInput(@NonNull String value);
     }
 
+    @Nullable
     public static AlertDialog showProgressDialog(
             @NonNull Context context,
             @StringRes int titleRes,
@@ -39,10 +40,14 @@ public final class DialogHelper {
         return showProgressDialog(context, context.getString(titleRes), context.getString(messageRes));
     }
 
+    @Nullable
     public static AlertDialog showProgressDialog(
             @NonNull Context context,
             @NonNull CharSequence title,
             @NonNull CharSequence message) {
+        if (!canShowDialog(context)) {
+            return null;
+        }
         int padding = dpToPx(context, 24);
         int spacing = dpToPx(context, 16);
 
@@ -78,12 +83,16 @@ public final class DialogHelper {
         return dialog;
     }
 
+    @Nullable
     public static AlertDialog showInputDialog(
             @NonNull Context context,
             @NonNull CharSequence title,
             @NonNull CharSequence message,
             @NonNull CharSequence hint,
             @NonNull InputCallback callback) {
+        if (!canShowDialog(context)) {
+            return null;
+        }
         int padding = dpToPx(context, 24);
 
         LinearLayout container = new LinearLayout(context);
@@ -128,17 +137,21 @@ public final class DialogHelper {
             return;
         }
         Context ctx = dialog.getContext();
-        if (ctx instanceof Activity) {
-            Activity activity = (Activity) ctx;
-            if (activity.isFinishing() || activity.isDestroyed()) {
-                return;
-            }
+        if (ctx instanceof Activity activity && (activity.isFinishing() || activity.isDestroyed())) {
+            return;
         }
         try {
             dialog.dismiss();
         } catch (IllegalArgumentException ignored) {
             // Window already detached
         }
+    }
+
+    private static boolean canShowDialog(@NonNull Context context) {
+        if (context instanceof Activity activity) {
+            return !activity.isFinishing() && !activity.isDestroyed();
+        }
+        return true;
     }
 
     private static int dpToPx(@NonNull Context context, int dp) {

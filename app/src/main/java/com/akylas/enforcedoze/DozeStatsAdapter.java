@@ -11,23 +11,84 @@ import android.widget.ImageView;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
+import androidx.recyclerview.widget.DiffUtil;
+import androidx.recyclerview.widget.ListAdapter;
 import androidx.recyclerview.widget.RecyclerView;
 
+import com.google.android.material.card.MaterialCardView;
 import com.google.android.material.color.MaterialColors;
 
-import java.util.ArrayList;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.util.Collections;
 import java.util.Date;
-import java.util.List;
+import java.util.Objects;
 
 /**
- * RecyclerView adapter for the Doze stats: summary header, day separators and session cards
+ * RecyclerView adapter for the Doze stats: summary header, day separators, and session cards.
  */
-public class DozeStatsAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
+public class DozeStatsAdapter extends ListAdapter<DozeStatsCard, RecyclerView.ViewHolder> {
 
-    // sessions using at least this much battery get the warning treatment
     static final int HIGH_DRAIN_PERCENT = 3;
 
-    private final List<DozeStatsCard> cards = new ArrayList<>();
+    private static final int TYPE_SUMMARY = 0;
+    private static final int TYPE_DAY = 1;
+    private static final int TYPE_SESSION = 2;
+
+    private static final DiffUtil.ItemCallback<DozeStatsCard> DIFF_CALLBACK =
+            new DiffUtil.ItemCallback<>() {
+                @Override
+                public boolean areItemsTheSame(@NonNull DozeStatsCard oldItem, @NonNull DozeStatsCard newItem) {
+                    if (oldItem instanceof DozeStatsCard.Summary && newItem instanceof DozeStatsCard.Summary) {
+                        return true;
+                    }
+                    if (oldItem instanceof DozeStatsCard.Day oldDay && newItem instanceof DozeStatsCard.Day newDay) {
+                        return Objects.equals(oldDay.day(), newDay.day());
+                    }
+                    if (oldItem instanceof DozeStatsCard.Session oldSession
+                            && newItem instanceof DozeStatsCard.Session newSession) {
+                        return oldSession.startMs() == newSession.startMs()
+                                && oldSession.maintenance() == newSession.maintenance();
+                    }
+                    return false;
+                }
+
+                @Override
+                public boolean areContentsTheSame(@NonNull DozeStatsCard oldItem, @NonNull DozeStatsCard newItem) {
+                    return oldItem.equals(newItem);
+                }
+            };
+
+    private boolean colorsInitialized = false;
+    private int colorErrorContainer;
+    private int colorOnErrorContainer;
+    private int colorSecondaryContainer;
+    private int colorOnSecondaryContainer;
+    private int colorOnSurface;
+    private int colorOutlineVariant;
+    private int colorSurface;
+    private int colorSurfaceVariant;
+    private int maintenanceStrokePx;
+
+    public DozeStatsAdapter() {
+        super(DIFF_CALLBACK);
+    }
+
+    private void ensureThemeColors(@NonNull Context context) {
+        if (colorsInitialized) {
+            return;
+        }
+        colorsInitialized = true;
+        colorErrorContainer = MaterialColors.getColor(context, com.google.android.material.R.attr.colorErrorContainer, 0);
+        colorOnErrorContainer = MaterialColors.getColor(context, com.google.android.material.R.attr.colorOnErrorContainer, 0);
+        colorSecondaryContainer = MaterialColors.getColor(context, com.google.android.material.R.attr.colorSecondaryContainer, 0);
+        colorOnSecondaryContainer = MaterialColors.getColor(context, com.google.android.material.R.attr.colorOnSecondaryContainer, 0);
+        colorOnSurface = MaterialColors.getColor(context, com.google.android.material.R.attr.colorOnSurface, 0);
+        colorOutlineVariant = MaterialColors.getColor(context, com.google.android.material.R.attr.colorOutlineVariant, 0);
+        colorSurface = MaterialColors.getColor(context, com.google.android.material.R.attr.colorSurface, 0);
+        colorSurfaceVariant = MaterialColors.getColor(context, com.google.android.material.R.attr.colorSurfaceVariant, 0);
+        maintenanceStrokePx = Math.max(1, (int) context.getResources().getDisplayMetrics().density);
+    }
 
     static class SummaryHolder extends RecyclerView.ViewHolder {
         final TextView totalTime, sessions, drainPerHour;
@@ -66,75 +127,78 @@ public class DozeStatsAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
 
     @Override
     public int getItemViewType(int position) {
-        return cards.get(position).type;
+        DozeStatsCard card = getItem(position);
+        if (card instanceof DozeStatsCard.Summary) {
+            return TYPE_SUMMARY;
+        }
+        if (card instanceof DozeStatsCard.Day) {
+            return TYPE_DAY;
+        }
+        return TYPE_SESSION;
     }
 
     @NonNull
     @Override
     public RecyclerView.ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
-        LayoutInflater inflater = LayoutInflater.from(parent.getContext());
-        switch (viewType) {
-            case DozeStatsCard.TYPE_SUMMARY:
-                return new SummaryHolder(inflater.inflate(R.layout.list_item_doze_summary, parent, false));
-            case DozeStatsCard.TYPE_DAY:
-                return new DayHolder(inflater.inflate(R.layout.list_item_doze_day_header, parent, false));
-            default:
-                return new SessionHolder(inflater.inflate(R.layout.list_item_doze_session, parent, false));
+        Context context = parent.getContext();
+        ensureThemeColors(context);
+        LayoutInflater inflater = LayoutInflater.from(context);
+        if (viewType == TYPE_SUMMARY) {
+            return new SummaryHolder(inflater.inflate(R.layout.list_item_doze_summary, parent, false));
         }
+        if (viewType == TYPE_DAY) {
+            return new DayHolder(inflater.inflate(R.layout.list_item_doze_day_header, parent, false));
+        }
+        return new SessionHolder(inflater.inflate(R.layout.list_item_doze_session, parent, false));
     }
 
     @Override
     public void onBindViewHolder(@NonNull RecyclerView.ViewHolder holder, int position) {
-        DozeStatsCard card = cards.get(position);
-        if (holder instanceof SummaryHolder) {
-            SummaryHolder h = (SummaryHolder) holder;
-            h.totalTime.setText(card.totalTime);
-            h.sessions.setText(card.sessions);
-            h.drainPerHour.setText(card.drainPerHour);
-        } else if (holder instanceof DayHolder) {
-            ((DayHolder) holder).day.setText(card.day);
-        } else {
-            bindSession((SessionHolder) holder, card);
+        DozeStatsCard card = getItem(position);
+        if (holder instanceof SummaryHolder h && card instanceof DozeStatsCard.Summary summary) {
+            h.totalTime.setText(summary.totalTime());
+            h.sessions.setText(summary.sessions());
+            h.drainPerHour.setText(summary.drainPerHour());
+        } else if (holder instanceof DayHolder h && card instanceof DozeStatsCard.Day day) {
+            h.day.setText(day.day());
+        } else if (holder instanceof SessionHolder h && card instanceof DozeStatsCard.Session session) {
+            bindSession(h, session);
         }
     }
 
-    private void bindSession(SessionHolder h, DozeStatsCard card) {
+    private void bindSession(SessionHolder h, DozeStatsCard.Session session) {
         Context context = h.itemView.getContext();
-        boolean high = card.drain >= HIGH_DRAIN_PERCENT;
+        ensureThemeColors(context);
+        boolean high = session.drain() >= HIGH_DRAIN_PERCENT;
 
-        int containerAttr = high ? com.google.android.material.R.attr.colorErrorContainer
-                : com.google.android.material.R.attr.colorSecondaryContainer;
-        int onContainerAttr = high ? com.google.android.material.R.attr.colorOnErrorContainer
-                : com.google.android.material.R.attr.colorOnSecondaryContainer;
-        int container = MaterialColors.getColor(context, containerAttr, 0);
-        int onContainer = MaterialColors.getColor(context, onContainerAttr, 0);
+        int container = high ? colorErrorContainer : colorSecondaryContainer;
+        int onContainer = high ? colorOnErrorContainer : colorOnSecondaryContainer;
 
         h.iconBackground.setBackgroundTintList(ColorStateList.valueOf(container));
         h.icon.setImageResource(high ? R.drawable.ic_warning_24dp : R.drawable.ic_bolt_24dp);
         h.icon.setImageTintList(ColorStateList.valueOf(onContainer));
-        h.drain.setText(card.drain > 0 ? context.getString(R.string.stats_drain_percent, card.drain) : context.getString(R.string.stats_drain_none));
-        h.drain.setTextColor(high ? onContainer : MaterialColors.getColor(context, com.google.android.material.R.attr.colorOnSurface, 0));
+        h.drain.setText(session.drain() > 0
+                ? context.getString(R.string.stats_drain_percent, session.drain())
+                : context.getString(R.string.stats_drain_none));
+        h.drain.setTextColor(high ? onContainer : colorOnSurface);
 
-        String duration = formatDuration(context, card.endMs - card.startMs);
-        h.title.setText(card.maintenance ? context.getString(R.string.stats_maintenance_title, duration) : duration);
-        h.subtitle.setText(formatRange(context, card.startMs, card.endMs));
+        String duration = formatDuration(context, session.endMs() - session.startMs());
+        h.title.setText(session.maintenance() ? context.getString(R.string.stats_maintenance_title, duration) : duration);
+        h.subtitle.setText(formatRange(context, session.startMs(), session.endMs()));
 
-        // maintenance windows are secondary: outlined and quieter than real doze sessions
-        com.google.android.material.card.MaterialCardView cardView = (com.google.android.material.card.MaterialCardView) h.itemView;
-        cardView.setStrokeWidth(card.maintenance ? (int) (context.getResources().getDisplayMetrics().density) : 0);
-        cardView.setStrokeColor(MaterialColors.getColor(context, com.google.android.material.R.attr.colorOutlineVariant, 0));
-        cardView.setCardBackgroundColor(card.maintenance
-                ? MaterialColors.getColor(context, com.google.android.material.R.attr.colorSurface, 0)
-                : MaterialColors.getColor(context, com.google.android.material.R.attr.colorSurfaceVariant, 0));
+        MaterialCardView cardView = (MaterialCardView) h.itemView;
+        cardView.setStrokeWidth(session.maintenance() ? maintenanceStrokePx : 0);
+        cardView.setStrokeColor(colorOutlineVariant);
+        cardView.setCardBackgroundColor(session.maintenance() ? colorSurface : colorSurfaceVariant);
         h.itemView.setContentDescription(context.getString(R.string.stats_session_description,
-                h.title.getText(), h.subtitle.getText(), card.drain));
+                h.title.getText(), h.subtitle.getText(), session.drain()));
     }
 
     static String formatDuration(Context context, long ms) {
-        long totalMinutes = Math.max(0, ms) / 60000;
-        long days = totalMinutes / (24 * 60);
-        long hours = (totalMinutes / 60) % 24;
-        long minutes = totalMinutes % 60;
+        long totalMinutes = Math.max(0L, ms) / 60000L;
+        long days = totalMinutes / (24L * 60L);
+        long hours = (totalMinutes / 60L) % 24L;
+        long minutes = totalMinutes % 60L;
         if (days > 0) {
             return context.getString(R.string.stats_duration_days_hours, days, hours);
         } else if (hours > 0) {
@@ -150,33 +214,19 @@ public class DozeStatsAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
         String start = time.format(new Date(startMs));
         String end = time.format(new Date(endMs));
         if (!sameDay(startMs, endMs)) {
-            end = end + " (" + DateUtils.formatDateTime(context, endMs, DateUtils.FORMAT_SHOW_DATE | DateUtils.FORMAT_ABBREV_ALL) + ")";
+            end = end + " (" + DateUtils.formatDateTime(context, endMs,
+                    DateUtils.FORMAT_SHOW_DATE | DateUtils.FORMAT_ABBREV_ALL) + ")";
         }
         return start + " – " + end;
     }
 
     static boolean sameDay(long a, long b) {
-        java.util.Calendar ca = java.util.Calendar.getInstance();
-        java.util.Calendar cb = java.util.Calendar.getInstance();
-        ca.setTimeInMillis(a);
-        cb.setTimeInMillis(b);
-        return ca.get(java.util.Calendar.YEAR) == cb.get(java.util.Calendar.YEAR)
-                && ca.get(java.util.Calendar.DAY_OF_YEAR) == cb.get(java.util.Calendar.DAY_OF_YEAR);
-    }
-
-    @Override
-    public int getItemCount() {
-        return cards.size();
-    }
-
-    public void addCard(DozeStatsCard card) {
-        cards.add(card);
-        notifyItemInserted(cards.size() - 1);
+        ZoneId zone = ZoneId.systemDefault();
+        return Instant.ofEpochMilli(a).atZone(zone).toLocalDate()
+                .equals(Instant.ofEpochMilli(b).atZone(zone).toLocalDate());
     }
 
     public void clearAll() {
-        int size = cards.size();
-        cards.clear();
-        notifyItemRangeRemoved(0, size);
+        submitList(Collections.emptyList());
     }
 }

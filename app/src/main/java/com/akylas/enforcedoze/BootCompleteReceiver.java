@@ -9,7 +9,7 @@ import android.content.Intent;
 import androidx.preference.PreferenceManager;
 
 public class BootCompleteReceiver extends BroadcastReceiver {
-    public static String TAG = "EnforceDoze";
+    private static final String TAG = "EnforceDoze";
 
     private static void log(String message) {
         logToLogcat(TAG, message);
@@ -26,7 +26,7 @@ public class BootCompleteReceiver extends BroadcastReceiver {
         if (isServiceEnabled) {
             Utils.startForceDozeService(context);
         } else {
-            Utils.stopForceDozeService(context);
+            Utils.showDisabledNotification(context);
         }
         Utils.scheduleNextCustomDozePeriodBoundary(context);
     }

@@ -2,167 +2,175 @@ package com.akylas.enforcedoze;
 
 import android.content.SharedPreferences;
 
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.preference.PreferenceManager;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 
 public class DozeTunableHandler {
-    private static DozeTunableHandler singleInstance = null;
 
-    public static synchronized DozeTunableHandler getInstance() {
-        if (singleInstance == null) {
-            singleInstance = new DozeTunableHandler();
+    private record TunableSpec(@NonNull String key, @NonNull String defaultValue, boolean isFloat) {
+    }
+
+    private static final List<TunableSpec> TUNABLE_SPECS = Collections.unmodifiableList(Arrays.asList(
+            new TunableSpec(DozeTunableConstants.KEY_LIGHT_IDLE_AFTER_INACTIVE_TIMEOUT, "300000", false),
+            new TunableSpec(DozeTunableConstants.KEY_LIGHT_PRE_IDLE_TIMEOUT, "600000", false),
+            new TunableSpec(DozeTunableConstants.KEY_LIGHT_IDLE_TIMEOUT, "300000", false),
+            new TunableSpec(DozeTunableConstants.KEY_LIGHT_IDLE_FACTOR, "2", true),
+            new TunableSpec(DozeTunableConstants.KEY_LIGHT_MAX_IDLE_TIMEOUT, "900000", false),
+            new TunableSpec(DozeTunableConstants.KEY_LIGHT_IDLE_MAINTENANCE_MIN_BUDGET, "60000", false),
+            new TunableSpec(DozeTunableConstants.KEY_LIGHT_IDLE_MAINTENANCE_MAX_BUDGET, "300000", false),
+            new TunableSpec(DozeTunableConstants.KEY_MIN_LIGHT_MAINTENANCE_TIME, "5000", false),
+            new TunableSpec(DozeTunableConstants.KEY_MIN_DEEP_MAINTENANCE_TIME, "30000", false),
+            new TunableSpec(DozeTunableConstants.KEY_INACTIVE_TIMEOUT, "1800000", false),
+            new TunableSpec(DozeTunableConstants.KEY_SENSING_TIMEOUT, "240000", false),
+            new TunableSpec(DozeTunableConstants.KEY_LOCATING_TIMEOUT, "30000", false),
+            new TunableSpec(DozeTunableConstants.KEY_LOCATION_ACCURACY, "20", true),
+            new TunableSpec(DozeTunableConstants.KEY_MOTION_INACTIVE_TIMEOUT, "600000", false),
+            new TunableSpec(DozeTunableConstants.KEY_IDLE_AFTER_INACTIVE_TIMEOUT, "1800000", false),
+            new TunableSpec(DozeTunableConstants.KEY_IDLE_PENDING_TIMEOUT, "300000", false),
+            new TunableSpec(DozeTunableConstants.KEY_MAX_IDLE_PENDING_TIMEOUT, "600000", false),
+            new TunableSpec(DozeTunableConstants.KEY_IDLE_PENDING_FACTOR, "2", true),
+            new TunableSpec(DozeTunableConstants.KEY_IDLE_TIMEOUT, "3600000", false),
+            new TunableSpec(DozeTunableConstants.KEY_MAX_IDLE_TIMEOUT, "21600000", false),
+            new TunableSpec(DozeTunableConstants.KEY_IDLE_FACTOR, "2", true),
+            new TunableSpec(DozeTunableConstants.KEY_MIN_TIME_TO_ALARM, "3600000", false),
+            new TunableSpec(DozeTunableConstants.KEY_MAX_TEMP_APP_WHITELIST_DURATION, "300000", false),
+            new TunableSpec(DozeTunableConstants.KEY_MMS_TEMP_APP_WHITELIST_DURATION, "60000", false),
+            new TunableSpec(DozeTunableConstants.KEY_SMS_TEMP_APP_WHITELIST_DURATION, "20000", false),
+            new TunableSpec(DozeTunableConstants.KEY_NOTIFICATION_WHITELIST_DURATION, "20000", false)
+    ));
+
+    private static volatile DozeTunableHandler singleInstance;
+
+    private volatile Map<String, String> values = Collections.emptyMap();
+    private volatile boolean loaded = false;
+
+    public static DozeTunableHandler getInstance() {
+        DozeTunableHandler local = singleInstance;
+        if (local == null) {
+            synchronized (DozeTunableHandler.class) {
+                local = singleInstance;
+                if (local == null) {
+                    local = new DozeTunableHandler();
+                    singleInstance = local;
+                }
+            }
         }
-        singleInstance.loadTunables();
-        return singleInstance;
+        if (!local.loaded) {
+            local.reloadTunables();
+        }
+        return local;
     }
 
-    public static String TAG = "EnforceDoze";
-    public String TUNABLE_STRING = "null";
+    public synchronized void loadTunables() {
+        reloadTunables();
+    }
 
-    private long LIGHT_IDLE_AFTER_INACTIVE_TIMEOUT = 5 * 60 * 1000L;
-    private long LIGHT_PRE_IDLE_TIMEOUT = 10 * 60 * 1000L;
-    private long LIGHT_IDLE_TIMEOUT = 5 * 60 * 1000L;
-    private float LIGHT_IDLE_FACTOR = 2f;
-    private long LIGHT_MAX_IDLE_TIMEOUT = 15 * 60 * 1000L;
-    private long LIGHT_IDLE_MAINTENANCE_MIN_BUDGET = 1 * 60 * 1000L;
-    private long LIGHT_IDLE_MAINTENANCE_MAX_BUDGET = 5 * 60 * 1000L;
-    private long MIN_LIGHT_MAINTENANCE_TIME = 5 * 1000L;
-    private long MIN_DEEP_MAINTENANCE_TIME = 30 * 1000L;
-    private long INACTIVE_TIMEOUT = 30 * 60 * 1000L;
-    private long SENSING_TIMEOUT = 4 * 60 * 1000L;
-    private long LOCATING_TIMEOUT = 30 * 1000L;
-    private float LOCATION_ACCURACY = 20;
-    private long MOTION_INACTIVE_TIMEOUT = 10 * 60 * 1000L;
-    private long IDLE_AFTER_INACTIVE_TIMEOUT = 30 * 60 * 1000L;
-    private long IDLE_PENDING_TIMEOUT = 5 * 60 * 1000L;
-    private long MAX_IDLE_PENDING_TIMEOUT = 10 * 60 * 1000L;
-    private float IDLE_PENDING_FACTOR = 2;
-    private long IDLE_TIMEOUT = 60 * 60 * 1000L;
-    private long MAX_IDLE_TIMEOUT = 6 * 60 * 60 * 1000L;
-    private long IDLE_FACTOR = 2;
-    private long MIN_TIME_TO_ALARM = 60 * 60 * 1000L;
-    private long MAX_TEMP_APP_WHITELIST_DURATION = 5 * 60 * 1000L;
-    private long MMS_TEMP_APP_WHITELIST_DURATION = 60 * 1000L;
-    private long SMS_TEMP_APP_WHITELIST_DURATION = 20 * 1000L;
-    private long NOTIFICATION_WHITELIST_DURATION = 30 * 1000L;
-
-    public void loadTunables() {
+    public synchronized void reloadTunables() {
         SharedPreferences preferences = PreferenceManager.getDefaultSharedPreferences(MyApplication.getAppContext());
-
-        LIGHT_IDLE_AFTER_INACTIVE_TIMEOUT = Long.parseLong(preferences.getString(DozeTunableConstants.KEY_LIGHT_IDLE_AFTER_INACTIVE_TIMEOUT, "300000"));
-        LIGHT_PRE_IDLE_TIMEOUT = Long.parseLong(preferences.getString(DozeTunableConstants.KEY_LIGHT_PRE_IDLE_TIMEOUT, "600000"));
-        LIGHT_IDLE_TIMEOUT = Long.parseLong(preferences.getString(DozeTunableConstants.KEY_LIGHT_IDLE_TIMEOUT, "300000"));
-        LIGHT_IDLE_FACTOR = Float.parseFloat(preferences.getString(DozeTunableConstants.KEY_LIGHT_IDLE_FACTOR, "2"));
-        LIGHT_MAX_IDLE_TIMEOUT = Long.parseLong(preferences.getString(DozeTunableConstants.KEY_LIGHT_MAX_IDLE_TIMEOUT, "900000"));
-        LIGHT_IDLE_MAINTENANCE_MIN_BUDGET = Long.parseLong(preferences.getString(DozeTunableConstants.KEY_LIGHT_IDLE_MAINTENANCE_MIN_BUDGET, "60000"));
-        LIGHT_IDLE_MAINTENANCE_MAX_BUDGET = Long.parseLong(preferences.getString(DozeTunableConstants.KEY_LIGHT_IDLE_MAINTENANCE_MAX_BUDGET, "300000"));
-        MIN_LIGHT_MAINTENANCE_TIME = Long.parseLong(preferences.getString(DozeTunableConstants.KEY_MIN_LIGHT_MAINTENANCE_TIME, "5000"));
-        MIN_DEEP_MAINTENANCE_TIME = Long.parseLong(preferences.getString(DozeTunableConstants.KEY_MIN_DEEP_MAINTENANCE_TIME, "30000"));
-        INACTIVE_TIMEOUT = Long.parseLong(preferences.getString(DozeTunableConstants.KEY_INACTIVE_TIMEOUT, "1800000"));
-        SENSING_TIMEOUT = Long.parseLong(preferences.getString(DozeTunableConstants.KEY_SENSING_TIMEOUT, "240000"));
-        LOCATING_TIMEOUT = Long.parseLong(preferences.getString(DozeTunableConstants.KEY_LOCATING_TIMEOUT, "30000"));
-        LOCATION_ACCURACY = Float.parseFloat(preferences.getString(DozeTunableConstants.KEY_LOCATION_ACCURACY, "20"));
-        MOTION_INACTIVE_TIMEOUT = Long.parseLong(preferences.getString(DozeTunableConstants.KEY_MOTION_INACTIVE_TIMEOUT, "600000"));
-        IDLE_AFTER_INACTIVE_TIMEOUT = Long.parseLong(preferences.getString(DozeTunableConstants.KEY_IDLE_AFTER_INACTIVE_TIMEOUT, "1800000"));
-        IDLE_PENDING_TIMEOUT = Long.parseLong(preferences.getString(DozeTunableConstants.KEY_IDLE_PENDING_TIMEOUT, "30000"));
-        MAX_IDLE_PENDING_TIMEOUT = Long.parseLong(preferences.getString(DozeTunableConstants.KEY_MAX_IDLE_PENDING_TIMEOUT, "600000"));
-        IDLE_PENDING_FACTOR = Float.parseFloat(preferences.getString(DozeTunableConstants.KEY_IDLE_PENDING_FACTOR, "2"));
-        IDLE_TIMEOUT = Long.parseLong(preferences.getString(DozeTunableConstants.KEY_IDLE_TIMEOUT, "3600000"));
-        MAX_IDLE_TIMEOUT = Long.parseLong(preferences.getString(DozeTunableConstants.KEY_MAX_IDLE_TIMEOUT, "21600000"));
-        IDLE_FACTOR = Long.parseLong(preferences.getString(DozeTunableConstants.KEY_IDLE_FACTOR, "2"));
-        MIN_TIME_TO_ALARM = Long.parseLong(preferences.getString(DozeTunableConstants.KEY_MIN_TIME_TO_ALARM, "3600000"));
-        MAX_TEMP_APP_WHITELIST_DURATION = Long.parseLong(preferences.getString(DozeTunableConstants.KEY_MAX_TEMP_APP_WHITELIST_DURATION, "300000"));
-        MMS_TEMP_APP_WHITELIST_DURATION = Long.parseLong(preferences.getString(DozeTunableConstants.KEY_MMS_TEMP_APP_WHITELIST_DURATION, "60000"));
-        SMS_TEMP_APP_WHITELIST_DURATION = Long.parseLong(preferences.getString(DozeTunableConstants.KEY_SMS_TEMP_APP_WHITELIST_DURATION, "20000"));
-        NOTIFICATION_WHITELIST_DURATION = Long.parseLong(preferences.getString(DozeTunableConstants.KEY_NOTIFICATION_WHITELIST_DURATION, "30000"));
+        Map<String, String> next = new LinkedHashMap<>(TUNABLE_SPECS.size());
+        for (TunableSpec spec : TUNABLE_SPECS) {
+            String raw = preferences.getString(spec.key(), spec.defaultValue());
+            if (spec.isFloat()) {
+                float fallback = Float.parseFloat(spec.defaultValue());
+                next.put(spec.key(), Float.toString(parseFloatOrDefault(raw, fallback)));
+            } else {
+                long fallback = Long.parseLong(spec.defaultValue());
+                next.put(spec.key(), Long.toString(parseLongOrDefault(raw, fallback)));
+            }
+        }
+        values = Collections.unmodifiableMap(next);
+        loaded = true;
     }
 
+    public static long parseLongOrDefault(@Nullable String raw, long defaultValue) {
+        if (raw == null || raw.trim().isEmpty()) {
+            return defaultValue;
+        }
+        try {
+            long parsed = Long.parseLong(raw.trim());
+            return parsed >= 0 ? parsed : defaultValue;
+        } catch (NumberFormatException e) {
+            return defaultValue;
+        }
+    }
+
+    public static float parseFloatOrDefault(@Nullable String raw, float defaultValue) {
+        if (raw == null || raw.trim().isEmpty()) {
+            return defaultValue;
+        }
+        try {
+            float parsed = Float.parseFloat(raw.trim());
+            return Float.isFinite(parsed) && parsed >= 0f ? parsed : defaultValue;
+        } catch (NumberFormatException e) {
+            return defaultValue;
+        }
+    }
+
+    @NonNull
     public String getTunableString() {
-        return DozeTunableConstants.KEY_LIGHT_IDLE_AFTER_INACTIVE_TIMEOUT + "=" + LIGHT_IDLE_AFTER_INACTIVE_TIMEOUT + ","
-                + DozeTunableConstants.KEY_LIGHT_PRE_IDLE_TIMEOUT + "=" + LIGHT_PRE_IDLE_TIMEOUT + ","
-                + DozeTunableConstants.KEY_LIGHT_IDLE_TIMEOUT + "=" + LIGHT_IDLE_TIMEOUT + ","
-                + DozeTunableConstants.KEY_LIGHT_IDLE_FACTOR + "=" + LIGHT_IDLE_FACTOR + ","
-                + DozeTunableConstants.KEY_LIGHT_MAX_IDLE_TIMEOUT + "=" + LIGHT_MAX_IDLE_TIMEOUT + ","
-                + DozeTunableConstants.KEY_LIGHT_IDLE_MAINTENANCE_MIN_BUDGET + "=" + LIGHT_IDLE_MAINTENANCE_MIN_BUDGET + ","
-                + DozeTunableConstants.KEY_LIGHT_IDLE_MAINTENANCE_MAX_BUDGET + "=" + LIGHT_IDLE_MAINTENANCE_MAX_BUDGET + ","
-                + DozeTunableConstants.KEY_MIN_LIGHT_MAINTENANCE_TIME + "=" + MIN_LIGHT_MAINTENANCE_TIME + ","
-                + DozeTunableConstants.KEY_MIN_DEEP_MAINTENANCE_TIME + "=" + MIN_DEEP_MAINTENANCE_TIME + ","
-                + DozeTunableConstants.KEY_INACTIVE_TIMEOUT + "=" + INACTIVE_TIMEOUT + ","
-                + DozeTunableConstants.KEY_SENSING_TIMEOUT + "=" + SENSING_TIMEOUT + ","
-                + DozeTunableConstants.KEY_LOCATING_TIMEOUT + "=" + LOCATING_TIMEOUT + ","
-                + DozeTunableConstants.KEY_LOCATION_ACCURACY + "=" + LOCATION_ACCURACY + ","
-                + DozeTunableConstants.KEY_MOTION_INACTIVE_TIMEOUT + "=" + MOTION_INACTIVE_TIMEOUT + ","
-                + DozeTunableConstants.KEY_IDLE_AFTER_INACTIVE_TIMEOUT + "=" + IDLE_AFTER_INACTIVE_TIMEOUT + ","
-                + DozeTunableConstants.KEY_IDLE_PENDING_TIMEOUT + "=" + IDLE_PENDING_TIMEOUT + ","
-                + DozeTunableConstants.KEY_MAX_IDLE_PENDING_TIMEOUT + "=" + MAX_IDLE_PENDING_TIMEOUT + ","
-                + DozeTunableConstants.KEY_IDLE_PENDING_FACTOR + "=" + IDLE_PENDING_FACTOR + ","
-                + DozeTunableConstants.KEY_IDLE_TIMEOUT + "=" + IDLE_TIMEOUT + ","
-                + DozeTunableConstants.KEY_MAX_IDLE_TIMEOUT + "=" + MAX_IDLE_TIMEOUT + ","
-                + DozeTunableConstants.KEY_IDLE_FACTOR + "=" + IDLE_FACTOR + ","
-                + DozeTunableConstants.KEY_MIN_TIME_TO_ALARM + "=" + MIN_TIME_TO_ALARM + ","
-                + DozeTunableConstants.KEY_MAX_TEMP_APP_WHITELIST_DURATION + "=" + MAX_TEMP_APP_WHITELIST_DURATION + ","
-                + DozeTunableConstants.KEY_MMS_TEMP_APP_WHITELIST_DURATION + "=" + MMS_TEMP_APP_WHITELIST_DURATION + ","
-                + DozeTunableConstants.KEY_SMS_TEMP_APP_WHITELIST_DURATION + "=" + SMS_TEMP_APP_WHITELIST_DURATION + ","
-                + DozeTunableConstants.KEY_NOTIFICATION_WHITELIST_DURATION + "=" + NOTIFICATION_WHITELIST_DURATION;
+        Map<String, String> snapshot = values;
+        StringBuilder sb = new StringBuilder(TUNABLE_SPECS.size() * 36);
+        for (int i = 0; i < TUNABLE_SPECS.size(); i++) {
+            TunableSpec spec = TUNABLE_SPECS.get(i);
+            if (i > 0) {
+                sb.append(',');
+            }
+            sb.append(spec.key()).append('=').append(snapshot.getOrDefault(spec.key(), spec.defaultValue()));
+        }
+        return sb.toString();
     }
 
+    @NonNull
     public ArrayList<String> getCommandsList() {
-        ArrayList<String> commands = new ArrayList<>();
+        Map<String, String> snapshot = values;
+        ArrayList<String> commands = new ArrayList<>(TUNABLE_SPECS.size());
         final String prefix = "device_config put device_idle ";
-        commands.add(prefix + DozeTunableConstants.KEY_LIGHT_IDLE_AFTER_INACTIVE_TIMEOUT + " " + LIGHT_IDLE_AFTER_INACTIVE_TIMEOUT);
-        commands.add(prefix + DozeTunableConstants.KEY_LIGHT_PRE_IDLE_TIMEOUT + " " + LIGHT_PRE_IDLE_TIMEOUT);
-        commands.add(prefix + DozeTunableConstants.KEY_LIGHT_IDLE_TIMEOUT + " " + LIGHT_IDLE_TIMEOUT);
-        commands.add(prefix + DozeTunableConstants.KEY_LIGHT_IDLE_FACTOR + " " + LIGHT_IDLE_FACTOR);
-        commands.add(prefix + DozeTunableConstants.KEY_LIGHT_MAX_IDLE_TIMEOUT + " " + LIGHT_MAX_IDLE_TIMEOUT);
-        commands.add(prefix + DozeTunableConstants.KEY_LIGHT_IDLE_MAINTENANCE_MIN_BUDGET + " " + LIGHT_IDLE_MAINTENANCE_MIN_BUDGET);
-        commands.add(prefix + DozeTunableConstants.KEY_LIGHT_IDLE_MAINTENANCE_MAX_BUDGET + " " + LIGHT_IDLE_MAINTENANCE_MAX_BUDGET);
-        commands.add(prefix + DozeTunableConstants.KEY_MIN_LIGHT_MAINTENANCE_TIME + " " + MIN_LIGHT_MAINTENANCE_TIME);
-        commands.add(prefix + DozeTunableConstants.KEY_MIN_DEEP_MAINTENANCE_TIME + " " + MIN_DEEP_MAINTENANCE_TIME);
-        commands.add(prefix + DozeTunableConstants.KEY_INACTIVE_TIMEOUT + " " + INACTIVE_TIMEOUT);
-        commands.add(prefix + DozeTunableConstants.KEY_SENSING_TIMEOUT + " " + SENSING_TIMEOUT);
-        commands.add(prefix + DozeTunableConstants.KEY_LOCATING_TIMEOUT + " " + LOCATING_TIMEOUT);
-        commands.add(prefix + DozeTunableConstants.KEY_LOCATION_ACCURACY + " " + LOCATION_ACCURACY);
-        commands.add(prefix + DozeTunableConstants.KEY_MOTION_INACTIVE_TIMEOUT + " " + MOTION_INACTIVE_TIMEOUT);
-        commands.add(prefix + DozeTunableConstants.KEY_IDLE_AFTER_INACTIVE_TIMEOUT + " " + IDLE_AFTER_INACTIVE_TIMEOUT);
-        commands.add(prefix + DozeTunableConstants.KEY_IDLE_PENDING_TIMEOUT + " " + IDLE_PENDING_TIMEOUT);
-        commands.add(prefix + DozeTunableConstants.KEY_MAX_IDLE_PENDING_TIMEOUT + " " + MAX_IDLE_PENDING_TIMEOUT);
-        commands.add(prefix + DozeTunableConstants.KEY_IDLE_PENDING_FACTOR + " " + IDLE_PENDING_FACTOR);
-        commands.add(prefix + DozeTunableConstants.KEY_IDLE_TIMEOUT + " " + IDLE_TIMEOUT);
-        commands.add(prefix + DozeTunableConstants.KEY_MAX_IDLE_TIMEOUT + " " + MAX_IDLE_TIMEOUT);
-        commands.add(prefix + DozeTunableConstants.KEY_IDLE_FACTOR + " " + IDLE_FACTOR);
-        commands.add(prefix + DozeTunableConstants.KEY_MIN_TIME_TO_ALARM + " " + MIN_TIME_TO_ALARM);
-        commands.add(prefix + DozeTunableConstants.KEY_MAX_TEMP_APP_WHITELIST_DURATION + " " + MAX_TEMP_APP_WHITELIST_DURATION);
-        commands.add(prefix + DozeTunableConstants.KEY_MMS_TEMP_APP_WHITELIST_DURATION + " " + MMS_TEMP_APP_WHITELIST_DURATION);
-        commands.add(prefix + DozeTunableConstants.KEY_SMS_TEMP_APP_WHITELIST_DURATION + " " + SMS_TEMP_APP_WHITELIST_DURATION);
-        commands.add(prefix + DozeTunableConstants.KEY_NOTIFICATION_WHITELIST_DURATION + " " + NOTIFICATION_WHITELIST_DURATION);
+        for (TunableSpec spec : TUNABLE_SPECS) {
+            commands.add(prefix + spec.key() + " " + snapshot.getOrDefault(spec.key(), spec.defaultValue()));
+        }
         return commands;
     }
 
-    public long getLightAfterInactiveTo() { return LIGHT_IDLE_AFTER_INACTIVE_TIMEOUT; }
-    public long getLightPreIdleTo() { return LIGHT_PRE_IDLE_TIMEOUT; }
-    public long getLightIdleTo() { return LIGHT_IDLE_TIMEOUT; }
-    public float getLightIdleFactor() { return LIGHT_IDLE_FACTOR; }
-    public long getLightMaxIdleTo() { return LIGHT_MAX_IDLE_TIMEOUT; }
-    public long getLightIdleMaintenanceMinBudget() { return LIGHT_IDLE_MAINTENANCE_MIN_BUDGET; }
-    public long getLightIdleMaintenanceMaxBudget() { return LIGHT_IDLE_MAINTENANCE_MAX_BUDGET; }
-    public long getMinLightMaintenanceTime() { return MIN_LIGHT_MAINTENANCE_TIME; }
-    public long getMinDeepMaintenanceTime() { return MIN_DEEP_MAINTENANCE_TIME; }
-    public long getInactiveTo() { return INACTIVE_TIMEOUT; }
-    public long getSensingTo() { return SENSING_TIMEOUT; }
-    public long getLocationTo() { return LOCATING_TIMEOUT; }
-    public float getLocationAccuracy() { return LOCATION_ACCURACY; }
-    public long getMotionInactiveTo() { return MOTION_INACTIVE_TIMEOUT; }
-    public long getIdleAfterInactiveTo() { return IDLE_AFTER_INACTIVE_TIMEOUT; }
-    public long getIdlePendingTo() { return IDLE_PENDING_TIMEOUT; }
-    public long getMaxIdlePendingTo() { return MAX_IDLE_PENDING_TIMEOUT; }
-    public float getIdlePendingFactor() { return IDLE_PENDING_FACTOR; }
-    public long getIdleTo() { return IDLE_TIMEOUT; }
-    public long getMaxIdleTo() { return MAX_IDLE_TIMEOUT; }
-    public float getIdleFactor() { return IDLE_FACTOR; }
-    public long getMinTimeToAlarm() { return MIN_TIME_TO_ALARM; }
-    public long getMaxTempAppWhitelistDuration() { return MAX_TEMP_APP_WHITELIST_DURATION; }
-    public long getMmsTempAppWhitelistDuration() { return MMS_TEMP_APP_WHITELIST_DURATION; }
-    public long getSmsTempAppWhitelistDuration() { return SMS_TEMP_APP_WHITELIST_DURATION; }
-    public long getNotificationWhitelistDuration() { return NOTIFICATION_WHITELIST_DURATION; }
+    private long getLong(String key, long fallback) {
+        return parseLongOrDefault(values.get(key), fallback);
+    }
+
+    private float getFloat(String key, float fallback) {
+        return parseFloatOrDefault(values.get(key), fallback);
+    }
+
+    public long getLightAfterInactiveTo() { return getLong(DozeTunableConstants.KEY_LIGHT_IDLE_AFTER_INACTIVE_TIMEOUT, 300000L); }
+    public long getLightPreIdleTo() { return getLong(DozeTunableConstants.KEY_LIGHT_PRE_IDLE_TIMEOUT, 600000L); }
+    public long getLightIdleTo() { return getLong(DozeTunableConstants.KEY_LIGHT_IDLE_TIMEOUT, 300000L); }
+    public float getLightIdleFactor() { return getFloat(DozeTunableConstants.KEY_LIGHT_IDLE_FACTOR, 2f); }
+    public long getLightMaxIdleTo() { return getLong(DozeTunableConstants.KEY_LIGHT_MAX_IDLE_TIMEOUT, 900000L); }
+    public long getLightIdleMaintenanceMinBudget() { return getLong(DozeTunableConstants.KEY_LIGHT_IDLE_MAINTENANCE_MIN_BUDGET, 60000L); }
+    public long getLightIdleMaintenanceMaxBudget() { return getLong(DozeTunableConstants.KEY_LIGHT_IDLE_MAINTENANCE_MAX_BUDGET, 300000L); }
+    public long getMinLightMaintenanceTime() { return getLong(DozeTunableConstants.KEY_MIN_LIGHT_MAINTENANCE_TIME, 5000L); }
+    public long getMinDeepMaintenanceTime() { return getLong(DozeTunableConstants.KEY_MIN_DEEP_MAINTENANCE_TIME, 30000L); }
+    public long getInactiveTo() { return getLong(DozeTunableConstants.KEY_INACTIVE_TIMEOUT, 1800000L); }
+    public long getSensingTo() { return getLong(DozeTunableConstants.KEY_SENSING_TIMEOUT, 240000L); }
+    public long getLocationTo() { return getLong(DozeTunableConstants.KEY_LOCATING_TIMEOUT, 30000L); }
+    public float getLocationAccuracy() { return getFloat(DozeTunableConstants.KEY_LOCATION_ACCURACY, 20f); }
+    public long getMotionInactiveTo() { return getLong(DozeTunableConstants.KEY_MOTION_INACTIVE_TIMEOUT, 600000L); }
+    public long getIdleAfterInactiveTo() { return getLong(DozeTunableConstants.KEY_IDLE_AFTER_INACTIVE_TIMEOUT, 1800000L); }
+    public long getIdlePendingTo() { return getLong(DozeTunableConstants.KEY_IDLE_PENDING_TIMEOUT, 300000L); }
+    public long getMaxIdlePendingTo() { return getLong(DozeTunableConstants.KEY_MAX_IDLE_PENDING_TIMEOUT, 600000L); }
+    public float getIdlePendingFactor() { return getFloat(DozeTunableConstants.KEY_IDLE_PENDING_FACTOR, 2f); }
+    public long getIdleTo() { return getLong(DozeTunableConstants.KEY_IDLE_TIMEOUT, 3600000L); }
+    public long getMaxIdleTo() { return getLong(DozeTunableConstants.KEY_MAX_IDLE_TIMEOUT, 21600000L); }
+    public float getIdleFactor() { return getFloat(DozeTunableConstants.KEY_IDLE_FACTOR, 2f); }
+    public long getMinTimeToAlarm() { return getLong(DozeTunableConstants.KEY_MIN_TIME_TO_ALARM, 3600000L); }
+    public long getMaxTempAppWhitelistDuration() { return getLong(DozeTunableConstants.KEY_MAX_TEMP_APP_WHITELIST_DURATION, 300000L); }
+    public long getMmsTempAppWhitelistDuration() { return getLong(DozeTunableConstants.KEY_MMS_TEMP_APP_WHITELIST_DURATION, 60000L); }
+    public long getSmsTempAppWhitelistDuration() { return getLong(DozeTunableConstants.KEY_SMS_TEMP_APP_WHITELIST_DURATION, 20000L); }
+    public long getNotificationWhitelistDuration() { return getLong(DozeTunableConstants.KEY_NOTIFICATION_WHITELIST_DURATION, 20000L); }
 }

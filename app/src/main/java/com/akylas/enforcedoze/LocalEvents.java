@@ -31,20 +31,14 @@ public final class LocalEvents {
     }
 
     public static void register(@NonNull String action, @NonNull Listener listener) {
-        CopyOnWriteArraySet<Listener> set = LISTENERS.get(action);
-        if (set == null) {
-            CopyOnWriteArraySet<Listener> created = new CopyOnWriteArraySet<>();
-            CopyOnWriteArraySet<Listener> existing = LISTENERS.putIfAbsent(action, created);
-            set = existing != null ? existing : created;
-        }
-        set.add(listener);
+        LISTENERS.computeIfAbsent(action, k -> new CopyOnWriteArraySet<>()).add(listener);
     }
 
     public static void unregister(@NonNull String action, @NonNull Listener listener) {
-        Set<Listener> set = LISTENERS.get(action);
-        if (set != null) {
+        LISTENERS.computeIfPresent(action, (k, set) -> {
             set.remove(listener);
-        }
+            return set.isEmpty() ? null : set;
+        });
     }
 
     public static void send(@NonNull String action) {

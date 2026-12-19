@@ -7,15 +7,15 @@ import android.view.ViewGroup;
 import android.widget.BaseAdapter;
 import android.widget.TextView;
 
-import java.util.ArrayList;
+import java.util.List;
 
 public class BatteryConsumptionAdapter extends BaseAdapter {
-    private ArrayList<BatteryConsumptionItem> listData;
-    private LayoutInflater layoutInflater;
+    private final List<BatteryConsumptionItem> listData;
+    private final LayoutInflater layoutInflater;
 
-    public BatteryConsumptionAdapter(Context aContext, ArrayList<BatteryConsumptionItem> listData) {
+    public BatteryConsumptionAdapter(Context context, List<BatteryConsumptionItem> listData) {
         this.listData = listData;
-        layoutInflater = LayoutInflater.from(aContext);
+        this.layoutInflater = LayoutInflater.from(context);
     }
 
     @Override
@@ -24,38 +24,39 @@ public class BatteryConsumptionAdapter extends BaseAdapter {
     }
 
     @Override
-    public Object getItem(int position) {
+    public BatteryConsumptionItem getItem(int position) {
         return listData.get(position);
     }
 
     @Override
     public long getItemId(int position) {
-        return position;
+        return listData.get(position).timestampMs();
     }
 
+    @Override
     public View getView(int position, View convertView, ViewGroup parent) {
         ViewHolder holder;
         if (convertView == null) {
-            convertView = layoutInflater.inflate(R.layout.list_row_layout_stats, null);
+            convertView = layoutInflater.inflate(R.layout.list_row_layout_stats, parent, false);
             holder = new ViewHolder();
-            holder.timestamp = (TextView) convertView.findViewById(R.id.dozeStateTimestamp);
-            holder.batteryPerc = (TextView) convertView.findViewById(R.id.batteryLevel);
+            holder.timestamp = convertView.findViewById(R.id.dozeStateTimestamp);
+            holder.batteryPerc = convertView.findViewById(R.id.batteryLevel);
             convertView.setTag(holder);
         } else {
             holder = (ViewHolder) convertView.getTag();
         }
 
-        String[] data = listData.get(position).getTimestampPercCombo().split(",");
-        if (data[2].equals("EXIT")) {
-            holder.timestamp.setText("Exited Doze mode at ".concat(Utils.getDateCurrentTimeZone(Long.valueOf(data[0]))));
-        } else if (data[2].equals("ENTER")) {
-            holder.timestamp.setText("Entered Doze mode at ".concat(Utils.getDateCurrentTimeZone(Long.valueOf(data[0]))));
-        } else if (data[2].equals("EXIT_MAINTENANCE")) {
-            holder.timestamp.setText("Exited Doze mode for maintenance at ".concat(Utils.getDateCurrentTimeZone(Long.valueOf(data[0]))));
-        } else if(data[2].equals("ENTER_MAINTENANCE")) {
-            holder.timestamp.setText("Entered Doze mode after maintenance at ".concat(Utils.getDateCurrentTimeZone(Long.valueOf(data[0]))));
-        }
-        holder.batteryPerc.setText("Battery level: ".concat(data[1]).concat("%"));
+        BatteryConsumptionItem item = listData.get(position);
+        String formattedTime = Utils.getDateCurrentTimeZone(item.timestampMs());
+        String label = switch (item.eventType()) {
+            case "EXIT" -> "Exited Doze mode at " + formattedTime;
+            case "ENTER" -> "Entered Doze mode at " + formattedTime;
+            case "EXIT_MAINTENANCE" -> "Exited Doze mode for maintenance at " + formattedTime;
+            case "ENTER_MAINTENANCE" -> "Entered Doze mode after maintenance at " + formattedTime;
+            default -> item.eventType() + " at " + formattedTime;
+        };
+        holder.timestamp.setText(label);
+        holder.batteryPerc.setText("Battery level: " + item.batteryLevel() + "%");
         return convertView;
     }
 

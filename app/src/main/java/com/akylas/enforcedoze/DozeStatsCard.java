@@ -1,53 +1,29 @@
 package com.akylas.enforcedoze;
 
 /**
- * One row of the Doze stats list: the summary header, a day separator or a single Doze session.
+ * One immutable row of the Doze stats list: the summary header, a day separator, or a single Doze session.
  */
-public class DozeStatsCard {
-    public static final int TYPE_SUMMARY = 0;
-    public static final int TYPE_DAY = 1;
-    public static final int TYPE_SESSION = 2;
+public sealed interface DozeStatsCard
+        permits DozeStatsCard.Summary, DozeStatsCard.Day, DozeStatsCard.Session {
 
-    public final int type;
-
-    // TYPE_SUMMARY
-    public String totalTime;
-    public String sessions;
-    public String drainPerHour;
-
-    // TYPE_DAY
-    public String day;
-
-    // TYPE_SESSION
-    public long startMs;
-    public long endMs;
-    public int drain;
-    public boolean maintenance;
-
-    private DozeStatsCard(int type) {
-        this.type = type;
+    record Summary(String totalTime, String sessions, String drainPerHour) implements DozeStatsCard {
     }
 
-    public static DozeStatsCard summary(String totalTime, String sessions, String drainPerHour) {
-        DozeStatsCard card = new DozeStatsCard(TYPE_SUMMARY);
-        card.totalTime = totalTime;
-        card.sessions = sessions;
-        card.drainPerHour = drainPerHour;
-        return card;
+    record Day(String day) implements DozeStatsCard {
     }
 
-    public static DozeStatsCard day(String day) {
-        DozeStatsCard card = new DozeStatsCard(TYPE_DAY);
-        card.day = day;
-        return card;
+    record Session(long startMs, long endMs, int drain, boolean maintenance) implements DozeStatsCard {
     }
 
-    public static DozeStatsCard session(long startMs, long endMs, int drain, boolean maintenance) {
-        DozeStatsCard card = new DozeStatsCard(TYPE_SESSION);
-        card.startMs = startMs;
-        card.endMs = endMs;
-        card.drain = drain;
-        card.maintenance = maintenance;
-        return card;
+    static DozeStatsCard summary(String totalTime, String sessions, String drainPerHour) {
+        return new Summary(totalTime, sessions, drainPerHour);
+    }
+
+    static DozeStatsCard day(String day) {
+        return new Day(day);
+    }
+
+    static DozeStatsCard session(long startMs, long endMs, int drain, boolean maintenance) {
+        return new Session(startMs, endMs, drain, maintenance);
     }
 }
