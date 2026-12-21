@@ -37,14 +37,35 @@ public class ShizukuHandler {
             (requestCode, grantResult) -> {
                 boolean granted = grantResult == PackageManager.PERMISSION_GRANTED;
                 Log.i(TAG, "Shizuku permission result: " + granted);
-                isShizukuAvailable = granted;
-                for (OnAvailabilityChangeListener listener : availabilityListeners) {
-                    AppExecutors.runOnMain(() -> listener.onChange(granted));
-                }
+                notifyAvailabilityChanged(granted);
             };
 
-    private ShizukuHandler(Context context) {
+    private final Shizuku.OnBinderReceivedListener binderReceivedListener = () -> {
+        Log.i(TAG, "Shizuku binder received");
         checkShizukuAvailability();
+        notifyAvailabilityChanged(isShizukuAvailable);
+    };
+
+    private final Shizuku.OnBinderDeadListener binderDeadListener = () -> {
+        Log.w(TAG, "Shizuku binder dead");
+        notifyAvailabilityChanged(false);
+    };
+
+    private ShizukuHandler(Context context) {
+        try {
+            Shizuku.addBinderReceivedListener(binderReceivedListener);
+            Shizuku.addBinderDeadListener(binderDeadListener);
+        } catch (Exception e) {
+            Log.e(TAG, "Failed registering Shizuku binder listeners: " + e.getMessage());
+        }
+        checkShizukuAvailability();
+    }
+
+    private void notifyAvailabilityChanged(boolean available) {
+        isShizukuAvailable = available;
+        for (OnAvailabilityChangeListener listener : availabilityListeners) {
+            AppExecutors.runOnMain(() -> listener.onChange(available));
+        }
     }
 
     public static ShizukuHandler getInstance(@NonNull Context context) {
@@ -117,6 +138,7 @@ public class ShizukuHandler {
         }
 
         if (checkShizukuPermission() != PackageManager.PERMISSION_GRANTED) {
+            Shizuku.removeRequestPermissionResultListener(requestPermissionResultListener);
             Shizuku.addRequestPermissionResultListener(requestPermissionResultListener);
             Shizuku.requestPermission(0);
         }

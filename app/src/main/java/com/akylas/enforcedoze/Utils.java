@@ -8,6 +8,7 @@ import android.app.KeyguardManager;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.content.ActivityNotFoundException;
 import android.content.ComponentName;
 import android.content.ContentResolver;
 import android.content.Context;
@@ -119,21 +120,24 @@ public class Utils {
         }
 
         Intent serviceIntent = new Intent(context, ForceDozeService.class);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            AlarmManager mgr = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
-            PendingIntent pi = PendingIntent.getForegroundService(
-                    context,
-                    0,
-                    serviceIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-
-            if (mgr != null && mgr.canScheduleExactAlarms()) {
-                mgr.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, System.currentTimeMillis() + 200, pi);
-            } else {
-                ContextCompat.startForegroundService(context, serviceIntent);
-            }
-        } else {
+        try {
             ContextCompat.startForegroundService(context, serviceIntent);
+        } catch (IllegalStateException e) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                AlarmManager mgr = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+                if (mgr != null && mgr.canScheduleExactAlarms()) {
+                    PendingIntent pi = PendingIntent.getForegroundService(
+                            context,
+                            0,
+                            serviceIntent,
+                            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+                    mgr.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, System.currentTimeMillis() + 200, pi);
+                } else {
+                    Log.e("Utils", "Unable to start ForceDozeService from background: " + e.getMessage());
+                }
+            } else {
+                Log.e("Utils", "Unable to start ForceDozeService: " + e.getMessage());
+            }
         }
 
         hideDisabledNotification(context);
@@ -320,7 +324,9 @@ public class Utils {
             int plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1);
             return plugged == BatteryManager.BATTERY_PLUGGED_AC
                     || plugged == BatteryManager.BATTERY_PLUGGED_USB
-                    || plugged == BatteryManager.BATTERY_PLUGGED_WIRELESS;
+                    || plugged == BatteryManager.BATTERY_PLUGGED_WIRELESS
+                    || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                    && plugged == BatteryManager.BATTERY_PLUGGED_DOCK);
         }
         return false;
     }
@@ -411,7 +417,14 @@ public class Utils {
     public static boolean isMobileDataEnabled(Context context) {
         TelephonyManager tm = (TelephonyManager) context.getSystemService(Context.TELEPHONY_SERVICE);
         if (tm != null && tm.getSimState() == TelephonyManager.SIM_STATE_READY) {
-            return tm.getDataState() != TelephonyManager.DATA_DISCONNECTED;
+            if (isReadPhoneStatePermissionGranted(context)) {
+                try {
+                    return tm.isDataEnabled();
+                } catch (SecurityException ignored) {
+                    // Fall back to global setting below
+                }
+            }
+            return Settings.Global.getInt(context.getContentResolver(), "mobile_data", 0) != 0;
         }
         return false;
     }
@@ -451,19 +464,24 @@ public class Utils {
             return false;
         }
         try {
-            if (!wifiApStateMethodResolved) {
-                wifiApStateMethodResolved = true;
-                Method m = wifi.getClass().getDeclaredMethod("getWifiApState");
-                m.setAccessible(true);
-                wifiApStateMethod = m;
-            }
             Method method = wifiApStateMethod;
+            if (!wifiApStateMethodResolved) {
+                synchronized (Utils.class) {
+                    if (!wifiApStateMethodResolved) {
+                        wifiApStateMethodResolved = true;
+                        Method m = wifi.getClass().getDeclaredMethod("getWifiApState");
+                        m.setAccessible(true);
+                        wifiApStateMethod = m;
+                    }
+                    method = wifiApStateMethod;
+                }
+            }
             if (method == null) {
                 return false;
             }
             Integer actualState = (Integer) method.invoke(wifi);
             return actualState != null && (actualState == 12 || actualState == 13);
-        } catch (NoSuchMethodException | IllegalAccessException | InvocationTargetException e) {
+        } catch (NoSuchMethodException | IllegalAccessException | InvocationTargetException | SecurityException e) {
             return false;
         }
     }
@@ -631,7 +649,11 @@ public class Utils {
                     .build();
             customTabsIntent.launchUrl(activity, uri);
         } catch (Exception e) {
-            activity.startActivity(new Intent(Intent.ACTION_VIEW, uri));
+            try {
+                activity.startActivity(new Intent(Intent.ACTION_VIEW, uri));
+            } catch (ActivityNotFoundException ignored) {
+                Log.e("Utils", "No app available to open URL: " + url);
+            }
         }
     }
 }

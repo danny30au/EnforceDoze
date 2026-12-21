@@ -110,10 +110,19 @@ public class EnforceDozeUnitTest {
                 ForceDozeService.parseDeviceIdleStateString(List.of("  mState=IDLE_MAINTENANCE mLightState=ACTIVE"), false));
         assertEquals("IDLE",
                 ForceDozeService.parseDeviceIdleStateString(List.of("  mState=IDLE"), false));
+        assertEquals("IDLE_FUTURE",
+                ForceDozeService.parseDeviceIdleStateString(List.of("  mState=IDLE_FUTURE mLightState=IDLE"), false));
+        assertEquals("QUICK_DOZE_DELAY",
+                ForceDozeService.parseDeviceIdleStateString(List.of("  mState=QUICK_DOZE_DELAY"), false));
         assertEquals("IDLE_PENDING",
                 ForceDozeService.parseDeviceIdleStateString(List.of("  mState=IDLE_PENDING"), false));
         assertEquals("ACTIVE",
                 ForceDozeService.parseDeviceIdleStateString(List.of("  mState=ACTIVE"), true));
+        assertEquals("ACTIVE",
+                ForceDozeService.parseDeviceIdleStateString(List.of(
+                        "  Settings:",
+                        "  mLightState=IDLE",
+                        "  mState=ACTIVE mLightEnabled=true"), true));
         assertEquals("IDLE",
                 ForceDozeService.parseDeviceIdleStateString(List.of(), true));
         assertEquals("ACTIVE",

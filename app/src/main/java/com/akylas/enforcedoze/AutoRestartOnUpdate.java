@@ -9,7 +9,7 @@ import android.content.Intent;
 import androidx.preference.PreferenceManager;
 
 public class AutoRestartOnUpdate extends BroadcastReceiver {
-    public static String TAG = "EnforceDoze";
+    private static final String TAG = "EnforceDoze";
 
     private static void log(String message) {
         logToLogcat(TAG, message);
@@ -27,6 +27,7 @@ public class AutoRestartOnUpdate extends BroadcastReceiver {
             } else {
                 log("Service not enabled, skip restarting");
             }
+            Utils.scheduleNextCustomDozePeriodBoundary(context);
         }
     }
 }

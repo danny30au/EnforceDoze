@@ -2,6 +2,7 @@ package com.akylas.enforcedoze;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.text.InputType;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -136,8 +137,8 @@ public final class DialogHelper {
         if (dialog == null || !dialog.isShowing()) {
             return;
         }
-        Context ctx = dialog.getContext();
-        if (ctx instanceof Activity activity && (activity.isFinishing() || activity.isDestroyed())) {
+        Activity activity = unwrapActivity(dialog.getContext());
+        if (activity != null && (activity.isFinishing() || activity.isDestroyed())) {
             return;
         }
         try {
@@ -148,10 +149,20 @@ public final class DialogHelper {
     }
 
     private static boolean canShowDialog(@NonNull Context context) {
-        if (context instanceof Activity activity) {
-            return !activity.isFinishing() && !activity.isDestroyed();
+        Activity activity = unwrapActivity(context);
+        return activity == null || (!activity.isFinishing() && !activity.isDestroyed());
+    }
+
+    @Nullable
+    private static Activity unwrapActivity(@Nullable Context context) {
+        Context current = context;
+        while (current instanceof ContextWrapper wrapper) {
+            if (current instanceof Activity activity) {
+                return activity;
+            }
+            current = wrapper.getBaseContext();
         }
-        return true;
+        return current instanceof Activity activity ? activity : null;
     }
 
     private static int dpToPx(@NonNull Context context, int dp) {

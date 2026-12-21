@@ -33,6 +33,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.google.android.material.materialswitch.MaterialSwitch;
 import com.google.android.material.snackbar.Snackbar;
 
+import java.util.ArrayList;
 import java.util.List;
 
 public class MainActivity extends AppCompatActivity implements CompoundButton.OnCheckedChangeListener, SharedPreferences.OnSharedPreferenceChangeListener {
@@ -75,13 +76,30 @@ public class MainActivity extends AppCompatActivity implements CompoundButton.On
 
     private final ActivityResultLauncher<String> readPhoneStatePermissionLauncher =
             registerForActivityResult(new ActivityResultContracts.RequestPermission(), granted -> {
-                if (!Boolean.TRUE.equals(granted)) {
-                    PreferenceManager.getDefaultSharedPreferences(getApplicationContext())
-                            .edit()
-                            .putBoolean("showPersistentNotif", false)
-                            .apply();
-                }
+                // Permission result is checked dynamically when needed by ForceDozeService.
             });
+
+    private final ShizukuHandler.OnAvailabilityChangeListener shizukuListener = available -> {
+        if (isFinishing() || isDestroyed() || !Utils.isShizukuMode(getApplicationContext())) {
+            return;
+        }
+        isShizukuAvailable = available;
+        if (available) {
+            log("Shizuku became available");
+            isDumpPermGranted = Utils.isDumpPermissionGranted(getApplicationContext());
+            isWriteSecureSettingsPermGranted = Utils.isSecureSettingsPermissionGranted(getApplicationContext());
+            if (!isDumpPermGranted || !isWriteSecureSettingsPermGranted) {
+                Utils.grantPermissionsViaShizuku(getApplicationContext());
+            }
+            toggleForceDozeSwitch.setEnabled(true);
+            doAfterSuCheckSetup();
+        } else if (!Utils.isDumpPermissionGranted(getApplicationContext())
+                || !Utils.isSecureSettingsPermissionGranted(getApplicationContext())) {
+            setSwitchCheckedSilently(false);
+            toggleForceDozeSwitch.setEnabled(false);
+            textViewStatus.setText(R.string.service_disabled);
+        }
+    };
 
     private static void log(String message) {
         logToLogcat(TAG, message);
@@ -173,6 +191,7 @@ public class MainActivity extends AppCompatActivity implements CompoundButton.On
         if (useShizuku) {
             log("Shizuku mode selected");
             shizukuHandler.checkShizukuAvailability();
+            shizukuHandler.addAvailabilityChangeListener(shizukuListener);
             isShizukuAvailable = shizukuHandler.isShizukuAvailable();
 
             if (!isShizukuAvailable) {
@@ -225,15 +244,21 @@ public class MainActivity extends AppCompatActivity implements CompoundButton.On
                             log("Phone is rooted and SU permission granted");
                             settings.edit().putBoolean("isSuAvailable", true).apply();
                             String pkg = getPackageName();
+                            List<String> grantCommands = new ArrayList<>(3);
                             if (!Utils.isDumpPermissionGranted(getApplicationContext())) {
-                                executeCommand("pm grant " + pkg + " android.permission.DUMP");
+                                grantCommands.add("pm grant " + pkg + " android.permission.DUMP");
                             }
                             if (!Utils.isReadPhoneStatePermissionGranted(getApplicationContext())) {
-                                executeCommand("pm grant " + pkg + " android.permission.READ_PHONE_STATE");
+                                grantCommands.add("pm grant " + pkg + " android.permission.READ_PHONE_STATE");
                             }
                             if (!Utils.isSecureSettingsPermissionGranted(getApplicationContext())) {
-                                executeCommand("pm grant " + pkg + " android.permission.WRITE_SECURE_SETTINGS");
+                                grantCommands.add("pm grant " + pkg + " android.permission.WRITE_SECURE_SETTINGS");
                             }
+                            if (!grantCommands.isEmpty()) {
+                                ShellHelper.runRootBatchAsync(getApplicationContext(), grantCommands,
+                                        (exitCode, stdout, stderr) -> printShellOutput(stdout));
+                            }
+                            toggleForceDozeSwitch.setEnabled(true);
                             if (serviceEnabled) {
                                 setSwitchCheckedSilently(true);
                                 if (!Utils.isMyServiceRunning(ForceDozeService.class, MainActivity.this)) {
@@ -321,12 +346,14 @@ public class MainActivity extends AppCompatActivity implements CompoundButton.On
         DialogHelper.dismissSafely(progressDialog);
         LocalEvents.unregister(LocalEvents.ACTION_UPDATE_STATE_FROM_TILE, updateStateFromTileListener);
         if (shizukuHandler != null) {
+            shizukuHandler.removeAvailabilityChangeListener(shizukuListener);
             shizukuHandler.removePermissionResultListener();
         }
         super.onDestroy();
     }
 
     public void doAfterSuCheckSetup() {
+        toggleForceDozeSwitch.setEnabled(true);
         if (serviceEnabled) {
             setSwitchCheckedSilently(true);
             textViewStatus.setText(R.string.service_active);

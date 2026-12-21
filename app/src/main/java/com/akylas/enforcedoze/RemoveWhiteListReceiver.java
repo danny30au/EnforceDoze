@@ -6,8 +6,6 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 
-import com.topjohnwu.superuser.Shell;
-
 public class RemoveWhiteListReceiver extends BroadcastReceiver {
     private static final String ACTION = "com.akylas.enforcedoze.REMOVE_WHITELIST";
     private static final String TAG = "EnforceDoze";
@@ -29,19 +27,28 @@ public class RemoveWhiteListReceiver extends BroadcastReceiver {
         }
         log("Package name received: " + packageName);
         final PendingResult pendingResult = goAsync();
-        AppExecutors.execute(() -> {
+        final String command = "dumpsys deviceidle whitelist -" + packageName;
+        final Context appContext = context.getApplicationContext();
+        final boolean usePrivileged = Utils.isShizukuMode(appContext)
+                || androidx.preference.PreferenceManager.getDefaultSharedPreferences(appContext)
+                .getBoolean("isSuAvailable", false);
+        ShellHelper.ResultCallback callback = (exitCode, stdout, stderr) -> {
             try {
-                Shell.Result result = ShellHelper.runNonRootSync("dumpsys deviceidle whitelist -" + packageName);
-                if (result.isSuccess()) {
-                    for (String s : result.getOut()) {
+                if (exitCode == 0) {
+                    for (String s : stdout) {
                         log(s);
                     }
                 } else {
-                    log("Error occurred while executing command (dumpsys deviceidle whitelist -" + packageName + ")");
+                    log("Error occurred while executing command (" + command + ")");
                 }
             } finally {
                 pendingResult.finish();
             }
-        });
+        };
+        if (usePrivileged) {
+            ShellHelper.runRootAsync(appContext, command, callback);
+        } else {
+            ShellHelper.runNonRootAsync(appContext, command, callback);
+        }
     }
 }

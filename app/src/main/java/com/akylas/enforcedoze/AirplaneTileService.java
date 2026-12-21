@@ -4,8 +4,6 @@ import static com.akylas.enforcedoze.Utils.logToLogcat;
 
 import android.content.SharedPreferences;
 import android.os.Build;
-import android.os.Handler;
-import android.os.Looper;
 import android.service.quicksettings.Tile;
 import android.service.quicksettings.TileService;
 
@@ -14,11 +12,8 @@ import androidx.preference.PreferenceManager;
 public class AirplaneTileService extends TileService {
 
     private static final String TAG = "AirplaneTileService";
-    private static final long TILE_UPDATE_DELAY_MS = 150L;
 
-    private final Handler handler = new Handler(Looper.getMainLooper());
     private SharedPreferences settings;
-    private Runnable pendingUpdate;
 
     private static void log(String message) {
         logToLogcat(TAG, message);
@@ -42,7 +37,6 @@ public class AirplaneTileService extends TileService {
     public void onTileRemoved() {
         super.onTileRemoved();
         log("Airplane QuickTile removed");
-        cancelPendingUpdate();
     }
 
     @Override
@@ -50,18 +44,6 @@ public class AirplaneTileService extends TileService {
         super.onStartListening();
         log("Airplane QuickTile onStartListening");
         updateTileState(getSettings().getBoolean("turnOnAirplaneInDoze", false));
-    }
-
-    @Override
-    public void onStopListening() {
-        super.onStopListening();
-        cancelPendingUpdate();
-    }
-
-    @Override
-    public void onDestroy() {
-        cancelPendingUpdate();
-        super.onDestroy();
     }
 
     @Override
@@ -75,25 +57,14 @@ public class AirplaneTileService extends TileService {
     }
 
     private void updateTileState(final boolean active) {
-        cancelPendingUpdate();
-        pendingUpdate = () -> {
-            Tile tile = getQsTile();
-            if (tile != null) {
-                tile.setLabel(getString(R.string.airplane_tile_label));
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    tile.setSubtitle(getString(active ? R.string.tile_subtitle_on : R.string.tile_subtitle_off));
-                }
-                tile.setState(active ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE);
-                tile.updateTile();
+        Tile tile = getQsTile();
+        if (tile != null) {
+            tile.setLabel(getString(R.string.airplane_tile_label));
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                tile.setSubtitle(getString(active ? R.string.tile_subtitle_on : R.string.tile_subtitle_off));
             }
-        };
-        handler.postDelayed(pendingUpdate, TILE_UPDATE_DELAY_MS);
-    }
-
-    private void cancelPendingUpdate() {
-        if (pendingUpdate != null) {
-            handler.removeCallbacks(pendingUpdate);
-            pendingUpdate = null;
+            tile.setState(active ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE);
+            tile.updateTile();
         }
     }
 }

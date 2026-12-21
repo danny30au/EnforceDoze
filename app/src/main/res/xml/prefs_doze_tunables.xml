@@ -33,7 +33,7 @@
         android:dialogMessage="Enter a new value (milliseconds)"
         android:dialogTitle="Modify value"
         android:key="light_idle_to"
-        android:summary="This is the initial time that we will run in idle maintenance mode"
+        android:summary="This is the initial time that we will run in light idle mode"
         android:title="light_idle_to" />
     <EditTextPreference
         android:defaultValue="2"
@@ -49,7 +49,7 @@
         android:dialogMessage="Enter a new value (milliseconds)"
         android:dialogTitle="Modify value"
         android:key="light_max_idle_to"
-        android:summary="This is the maximum time we will run in idle maintenence mode"
+        android:summary="This is the maximum time we will run in light idle mode"
         android:title="light_max_idle_to" />
     <EditTextPreference
         android:defaultValue="60000"
@@ -111,7 +111,7 @@
         android:title="locating_to" />
     <EditTextPreference
         android:defaultValue="20"
-        android:inputType="number"
+        android:inputType="numberDecimal"
         android:dialogMessage="Enter a new value (meters)"
         android:dialogTitle="Modify value"
         android:key="location_accuracy"

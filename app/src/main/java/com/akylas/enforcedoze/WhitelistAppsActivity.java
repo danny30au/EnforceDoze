@@ -149,9 +149,8 @@ public class WhitelistAppsActivity extends AppCompatActivity {
 
         final PackageManager pm = getPackageManager();
         final String systemLabel = getString(R.string.system_package);
-        AppExecutors.runAsync(
+        ShellHelper.ResultCallback callback = (exitCode, output, stderr) -> AppExecutors.runAsync(
                 () -> {
-                    List<String> output = ShellHelper.runNonRootSync("dumpsys deviceidle whitelist").getOut();
                     Set<String> unique = new LinkedHashSet<>();
                     for (String s : output) {
                         String[] parts = s.split(",");
@@ -188,6 +187,11 @@ public class WhitelistAppsActivity extends AppCompatActivity {
                     DialogHelper.dismissSafely(progressDialog);
                     Log.e(TAG, "Error loading packages: " + e.getMessage());
                 });
+        if (isSuAvailable || Utils.isShizukuMode(this)) {
+            ShellHelper.runRootAsync(this, "dumpsys deviceidle whitelist", callback);
+        } else {
+            ShellHelper.runNonRootAsync(this, "dumpsys deviceidle whitelist", callback);
+        }
     }
 
     public void showManuallyAddPackageDialog() {

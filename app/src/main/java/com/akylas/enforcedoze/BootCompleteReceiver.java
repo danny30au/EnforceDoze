@@ -17,7 +17,16 @@ public class BootCompleteReceiver extends BroadcastReceiver {
 
     @Override
     public void onReceive(Context context, Intent intent) {
-        if (intent == null || !Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())) {
+        if (intent == null || intent.getAction() == null) {
+            return;
+        }
+        String action = intent.getAction();
+        if (Intent.ACTION_TIME_CHANGED.equals(action) || Intent.ACTION_TIMEZONE_CHANGED.equals(action)) {
+            log("Received " + action + ", rescheduling custom Doze period alarm");
+            Utils.scheduleNextCustomDozePeriodBoundary(context);
+            return;
+        }
+        if (!Intent.ACTION_BOOT_COMPLETED.equals(action)) {
             return;
         }
         boolean isServiceEnabled = PreferenceManager.getDefaultSharedPreferences(context)

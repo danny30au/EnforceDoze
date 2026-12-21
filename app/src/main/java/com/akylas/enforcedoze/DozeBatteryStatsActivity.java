@@ -123,9 +123,13 @@ public class DozeBatteryStatsActivity extends AppCompatActivity {
             changedPrefs = true;
         }
 
+        boolean trimmedStats = false;
         if (entries.size() > 100) {
             log("Trimming stats data to most recent entries...");
-            int newSize = entries.size() % 2 == 0 ? entries.size() / 2 : (entries.size() / 2) + 1;
+            int newSize = entries.size() / 2;
+            if (newSize % 2 != 0) {
+                newSize += 1;
+            }
             entries = new ArrayList<>(entries.subList(0, newSize));
             Set<String> trimmedRaw = new LinkedHashSet<>(entries.size());
             for (BatteryConsumptionItem item : entries) {
@@ -133,9 +137,13 @@ public class DozeBatteryStatsActivity extends AppCompatActivity {
             }
             editor.putStringSet("dozeUsageDataAdvanced", trimmedRaw);
             changedPrefs = true;
+            trimmedStats = true;
         }
         if (changedPrefs) {
             editor.apply();
+            if (trimmedStats && Utils.isMyServiceRunning(ForceDozeService.class, this)) {
+                LocalEvents.send(LocalEvents.ACTION_RELOAD_SETTINGS);
+            }
         }
 
         List<DozeStatsCard.Session> sessions = new ArrayList<>();

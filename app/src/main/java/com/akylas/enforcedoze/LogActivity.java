@@ -92,10 +92,20 @@ public class LogActivity extends AppCompatActivity {
         return super.onOptionsItemSelected(item);
     }
 
+    private void runLogcatCommand(@NonNull String command, @NonNull ShellHelper.ResultCallback callback) {
+        if (Utils.isReadLogsPermissionGranted(this)) {
+            ShellHelper.runNonRootAsync(this, command, callback);
+        } else if (isSuAvailable || (Utils.isShizukuMode(this)
+                && ShizukuHandler.getInstance(getApplicationContext()).isShizukuAvailable())) {
+            ShellHelper.runRootAsync(this, command, callback);
+        } else {
+            ShellHelper.runNonRootAsync(this, command, callback);
+        }
+    }
+
     public void getAndPrintLogcat() {
-        AppExecutors.runAsync(
-                () -> ShellHelper.runNonRootSync("logcat -d -s \"ForceDozeService\",\"ForceDoze\"").getOut(),
-                result -> {
+        runLogcatCommand("logcat -d -s \"ForceDozeService\",\"ForceDoze\"", (exitCode, result, stderr) ->
+                AppExecutors.runOnMain(() -> {
                     DialogHelper.dismissSafely(progressDialog);
                     if (isFinishing() || isDestroyed()) {
                         return;
@@ -104,70 +114,88 @@ public class LogActivity extends AppCompatActivity {
                     logcatEd.setLongClickable(false);
                     logcatEd.setFocusable(false);
                     logcatEd.setClickable(true);
-                    if (result != null) {
+                    if (exitCode == 0 && result != null) {
                         log = result;
                         logcatEd.setText(TextUtils.join("\n", result));
                     } else {
                         log = null;
                         logcatEd.setText(R.string.unable_to_get_logcat);
                     }
-                },
-                e -> {
-                    DialogHelper.dismissSafely(progressDialog);
-                    Log.e(TAG, "Error getting logcat: " + e.getMessage());
-                });
+                }));
     }
 
     public void getFullLogcat() {
-        AppExecutors.runAsync(
-                () -> ShellHelper.runNonRootSync("logcat -d").getOut(),
-                result -> {
+        runLogcatCommand("logcat -d", (exitCode, result, stderr) ->
+                AppExecutors.runOnMain(() -> {
                     DialogHelper.dismissSafely(progressDialog);
                     if (isFinishing() || isDestroyed()) {
                         return;
                     }
-                    if (result != null) {
+                    if (exitCode == 0 && result != null) {
                         saveAndShareFullLog(result);
                     } else {
                         log("Unable to get full logcat");
                     }
-                },
-                e -> {
-                    DialogHelper.dismissSafely(progressDialog);
-                    Log.e(TAG, "Error getting logcat: " + e.getMessage());
-                });
+                }));
+    }
+
+    private void grantReadLogsAndFetch() {
+        String command = "pm grant " + getPackageName() + " android.permission.READ_LOGS";
+        ShellHelper.runRootAsync(this, command, (exitCode, stdout, stderr) -> {
+            if (exitCode == 0) {
+                printShellOutput(stdout);
+            } else {
+                log("Error occurred while executing command (" + command + ")");
+            }
+            AppExecutors.runOnMain(() -> {
+                if (!isFinishing() && !isDestroyed()) {
+                    getAndPrintLogcat();
+                }
+            });
+        });
+    }
+
+    private void showReadLogsErrorDialog() {
+        DialogHelper.dismissSafely(progressDialog);
+        new MaterialAlertDialogBuilder(LogActivity.this)
+                .setTitle(getString(R.string.error_text))
+                .setMessage(getString(R.string.read_logcat_su_not_avail_or_denied_error_text))
+                .setPositiveButton(getString(R.string.okay_button_text), (dialogInterface, i) -> dialogInterface.dismiss())
+                .show();
     }
 
     public void grantLogsPermissionAndPrintLog() {
-        if (!Utils.isReadLogsPermissionGranted(getApplicationContext())) {
-            AppExecutors.runAsync(
-                    ShellHelper::checkRootAccess,
-                    result -> {
-                        DialogHelper.dismissSafely(progressDialog);
-                        if (isFinishing() || isDestroyed()) {
-                            return;
-                        }
-                        isSuAvailable = Boolean.TRUE.equals(result);
-                        if (isSuAvailable || Utils.isShizukuMode(this)) {
-                            if (!Utils.isReadLogsPermissionGranted(this)) {
-                                executeCommand("pm grant " + getPackageName() + " android.permission.READ_LOGS");
-                            }
-                            getAndPrintLogcat();
-                        } else {
-                            new MaterialAlertDialogBuilder(LogActivity.this)
-                                    .setTitle(getString(R.string.error_text))
-                                    .setMessage(getString(R.string.read_logcat_su_not_avail_or_denied_error_text))
-                                    .setPositiveButton(getString(R.string.okay_button_text), (dialogInterface, i) -> dialogInterface.dismiss())
-                                    .show();
-                        }
-                    },
-                    e -> {
-                        DialogHelper.dismissSafely(progressDialog);
-                        Log.e(TAG, "Error querying SU: " + e.getMessage());
-                    });
-        } else {
+        if (Utils.isReadLogsPermissionGranted(getApplicationContext())) {
             getAndPrintLogcat();
+            return;
         }
+        if (Utils.isShizukuMode(this)) {
+            ShizukuHandler shizukuHandler = ShizukuHandler.getInstance(getApplicationContext());
+            shizukuHandler.checkShizukuAvailability();
+            if (shizukuHandler.isShizukuAvailable()) {
+                grantReadLogsAndFetch();
+            } else {
+                showReadLogsErrorDialog();
+            }
+            return;
+        }
+        AppExecutors.runAsync(
+                ShellHelper::checkRootAccess,
+                result -> {
+                    if (isFinishing() || isDestroyed()) {
+                        return;
+                    }
+                    isSuAvailable = Boolean.TRUE.equals(result);
+                    if (isSuAvailable) {
+                        grantReadLogsAndFetch();
+                    } else {
+                        showReadLogsErrorDialog();
+                    }
+                },
+                e -> {
+                    DialogHelper.dismissSafely(progressDialog);
+                    Log.e(TAG, "Error querying SU: " + e.getMessage());
+                });
     }
 
     public void executeCommand(final String command) {

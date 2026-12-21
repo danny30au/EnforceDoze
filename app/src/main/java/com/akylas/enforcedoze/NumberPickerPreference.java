@@ -161,13 +161,21 @@ public class NumberPickerPreference extends Preference implements
         mDialog.show();
     }
 
+    @Override
+    public void onDetached() {
+        DialogHelper.dismissSafely(mDialog);
+        mDialog = null;
+        super.onDetached();
+    }
+
     private void save(int value) {
+        if (getOnPreferenceChangeListener() != null
+                && !getOnPreferenceChangeListener().onPreferenceChange(this, value)) {
+            return;
+        }
         mCurrentValue = value;
         if (mBindSummary) {
             setSummary(Integer.toString(value));
-        }
-        if (getOnPreferenceChangeListener() != null) {
-            getOnPreferenceChangeListener().onPreferenceChange(this, value);
         }
         persistInt(value);
     }
@@ -181,10 +189,10 @@ public class NumberPickerPreference extends Preference implements
 
     @Override
     public void onClick(View v) {
-        save(getValue());
-        if (mDialog != null) {
-            mDialog.dismiss();
+        if (mPicker != null) {
+            save(getValue());
         }
+        DialogHelper.dismissSafely(mDialog);
     }
 
     private static class SavedState extends BaseSavedState {

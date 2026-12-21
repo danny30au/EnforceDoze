@@ -8,7 +8,7 @@ import android.content.Intent;
 
 public class ReenterDoze extends BroadcastReceiver {
 
-    public static String TAG = "EnforceDoze";
+    private static final String TAG = "EnforceDoze";
 
     private static void log(String message) {
         logToLogcat(TAG, message);

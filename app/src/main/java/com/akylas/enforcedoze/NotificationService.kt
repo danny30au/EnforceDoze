@@ -22,9 +22,15 @@ class NotificationService : NotificationListenerService() {
         instance = WeakReference(this)
     }
 
-    private fun getNotifications(): List<StatusBarNotification> {
+    private fun getMediaNotifications(): List<StatusBarNotification> {
         return try {
-            activeNotifications?.sortedBy { it.postTime } ?: emptyList()
+            activeNotifications
+                ?.filter {
+                    it.notification.category == Notification.CATEGORY_TRANSPORT ||
+                        it.notification.category == Notification.CATEGORY_SERVICE
+                }
+                ?.sortedByDescending { it.postTime }
+                ?: emptyList()
         } catch (_: SecurityException) {
             emptyList()
         }
@@ -32,31 +38,22 @@ class NotificationService : NotificationListenerService() {
 
     fun getPlayingPackageName(callback: (String?) -> Unit?) {
         try {
-            val match = getNotifications()
-                .asReversed()
+            val playingPackage = getMediaNotifications()
                 .asSequence()
-                .filter {
-                    it.notification.category == Notification.CATEGORY_TRANSPORT ||
-                        it.notification.category == Notification.CATEGORY_SERVICE
-                }
                 .firstNotNullOfOrNull { sbn ->
                     val token = BundleCompat.getParcelable(
                         sbn.notification.extras,
                         Notification.EXTRA_MEDIA_SESSION,
                         MediaSession.Token::class.java
-                    )
-                    if (token != null) sbn to token else null
+                    ) ?: return@firstNotNullOfOrNull null
+                    val controller = MediaController(this, token)
+                    if (controller.playbackState?.state == PlaybackState.STATE_PLAYING) {
+                        sbn.packageName
+                    } else {
+                        null
+                    }
                 }
-
-            if (match != null) {
-                val (notification, token) = match
-                val controller = MediaController(this, token)
-                if (controller.playbackState?.state == PlaybackState.STATE_PLAYING) {
-                    callback(notification.packageName)
-                    return
-                }
-            }
-            callback(null)
+            callback(playingPackage)
         } catch (_: SecurityException) {
             callback(null)
         }

@@ -41,7 +41,8 @@ public class DozeTunablesActivity extends AppCompatActivity {
     private static final Set<String> FLOAT_KEYS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
             DozeTunableConstants.KEY_LIGHT_IDLE_FACTOR,
             DozeTunableConstants.KEY_IDLE_PENDING_FACTOR,
-            DozeTunableConstants.KEY_IDLE_FACTOR
+            DozeTunableConstants.KEY_IDLE_FACTOR,
+            DozeTunableConstants.KEY_LOCATION_ACCURACY
     )));
 
     private boolean suAvailable = false;
@@ -115,19 +116,28 @@ public class DozeTunablesActivity extends AppCompatActivity {
         handler.reloadTunables();
         String tunableString = handler.getTunableString();
         log("Setting device_idle_constants=" + tunableString);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            ShellHelper.runRootBatchAsync(this, handler.getCommandsList(), (exitCode, stdout, stderr) -> {
-                printShellOutput(stderr);
-                if (exitCode == 0) {
-                    printShellOutput(stdout);
-                } else {
-                    log("Error occurred while applying batched device_config tunables");
+        ShellHelper.ResultCallback callback = (exitCode, stdout, stderr) -> {
+            printShellOutput(stderr);
+            if (exitCode == 0) {
+                printShellOutput(stdout);
+            } else {
+                log("Error occurred while applying device_idle tunables (exitCode=" + exitCode + ")");
+            }
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) {
+                    return;
                 }
+                Toast.makeText(
+                        this,
+                        exitCode == 0 ? R.string.applied_success_text : R.string.error_text,
+                        Toast.LENGTH_SHORT).show();
             });
+        };
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ShellHelper.runRootBatchAsync(this, handler.getCommandsList(), callback);
         } else {
-            executeCommand(this, tunableCommand + " " + tunableString);
+            ShellHelper.runRootAsync(getApplicationContext(), tunableCommand + " " + tunableString, callback);
         }
-        Toast.makeText(this, getString(R.string.applied_success_text), Toast.LENGTH_SHORT).show();
     }
 
     public void showCopyTunableDialog() {

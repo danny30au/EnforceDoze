@@ -4,8 +4,6 @@ import static com.akylas.enforcedoze.Utils.logToLogcat;
 
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.os.Handler;
-import android.os.Looper;
 import android.service.quicksettings.Tile;
 import android.service.quicksettings.TileService;
 
@@ -14,11 +12,8 @@ import androidx.preference.PreferenceManager;
 public class ForceDozeTileService extends TileService {
 
     private static final String TAG = "ForceDozeTileService";
-    private static final long TILE_UPDATE_DELAY_MS = 150L;
 
-    private final Handler handler = new Handler(Looper.getMainLooper());
     private SharedPreferences settings;
-    private Runnable pendingUpdate;
 
     private static void log(String message) {
         logToLogcat(TAG, message);
@@ -42,7 +37,6 @@ public class ForceDozeTileService extends TileService {
     public void onTileRemoved() {
         super.onTileRemoved();
         log("QuickTile removed");
-        cancelPendingUpdate();
     }
 
     @Override
@@ -50,18 +44,6 @@ public class ForceDozeTileService extends TileService {
         super.onStartListening();
         log("QuickTile onStartListening");
         updateTileState(getSettings().getBoolean("serviceEnabled", false));
-    }
-
-    @Override
-    public void onStopListening() {
-        super.onStopListening();
-        cancelPendingUpdate();
-    }
-
-    @Override
-    public void onDestroy() {
-        cancelPendingUpdate();
-        super.onDestroy();
     }
 
     @Override
@@ -88,22 +70,11 @@ public class ForceDozeTileService extends TileService {
     }
 
     public void updateTileState(final boolean active) {
-        cancelPendingUpdate();
-        pendingUpdate = () -> {
-            Tile tile = getQsTile();
-            if (tile != null) {
-                tile.setLabel(getString(active ? R.string.tile_label_on : R.string.tile_label_off));
-                tile.setState(active ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE);
-                tile.updateTile();
-            }
-        };
-        handler.postDelayed(pendingUpdate, TILE_UPDATE_DELAY_MS);
-    }
-
-    private void cancelPendingUpdate() {
-        if (pendingUpdate != null) {
-            handler.removeCallbacks(pendingUpdate);
-            pendingUpdate = null;
+        Tile tile = getQsTile();
+        if (tile != null) {
+            tile.setLabel(getString(active ? R.string.tile_label_on : R.string.tile_label_off));
+            tile.setState(active ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE);
+            tile.updateTile();
         }
     }
 }

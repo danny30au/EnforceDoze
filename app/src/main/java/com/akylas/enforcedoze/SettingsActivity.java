@@ -4,6 +4,7 @@ import static com.akylas.enforcedoze.Utils.logToLogcat;
 
 import android.Manifest;
 import android.app.TimePickerDialog;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -42,6 +43,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.jakewharton.processphoenix.ProcessPhoenix;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -297,8 +299,8 @@ public class SettingsActivity extends AppCompatActivity implements PreferenceFra
             removeIconSpace(getPreferenceScreen());
             sharedPreferences.registerOnSharedPreferenceChangeListener(this);
 
-            if (useShizuku && isShizukuAvailable) {
-                toggleRootFeatures(true);
+            if (useShizuku) {
+                toggleRootFeatures(isShizukuAvailable);
             } else {
                 AppExecutors.runAsync(
                         ShellHelper::checkRootAccess,
@@ -331,25 +333,7 @@ public class SettingsActivity extends AppCompatActivity implements PreferenceFra
                 });
             }
 
-            final Preference executionMode = findPreference("executionMode");
-            if (executionMode != null) {
-                executionMode.setOnPreferenceChangeListener((preference, value) -> {
-                    Context ctx = requireContext();
-                    if ("shizuku".equals(value)) {
-                        initializeShizuku();
-                        ShizukuHandler.getInstance(ctx).requestShizukuPermission();
-                        Utils.grantPermissionsViaShizuku(ctx);
-                        toggleRootFeatures(isSuAvailable || isShizukuAvailable);
-                    } else {
-                        toggleRootFeatures(isSuAvailable);
-                    }
-                    if (sharedPreferences.getBoolean("serviceEnabled", false)) {
-                        Utils.stopForceDozeService(ctx);
-                        Utils.startForceDozeService(ctx);
-                    }
-                    return true;
-                });
-            }
+            // Side effects for executionMode changes run in onSharedPreferenceChanged after persistence.
 
             SwitchPreferenceCompat autoRotateFixPref = findPreference("autoRotateAndBrightnessFix");
             if (autoRotateFixPref != null) {
@@ -416,7 +400,11 @@ public class SettingsActivity extends AppCompatActivity implements PreferenceFra
                                     Intent settingsIntent = new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
                                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                                     settingsIntent.putExtra(Settings.EXTRA_APP_PACKAGE, requireContext().getPackageName());
-                                    startActivity(settingsIntent);
+                                    try {
+                                        startActivity(settingsIntent);
+                                    } catch (ActivityNotFoundException e) {
+                                        log("Notification listener settings unavailable: " + e.getMessage());
+                                    }
                                     dialogInterface.dismiss();
                                 })
                                 .show();
@@ -440,8 +428,12 @@ public class SettingsActivity extends AppCompatActivity implements PreferenceFra
                                     }
                                     try {
                                         startActivity(usageIntent);
-                                    } catch (Exception e) {
-                                        startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS));
+                                    } catch (ActivityNotFoundException e) {
+                                        try {
+                                            startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS));
+                                        } catch (ActivityNotFoundException ex) {
+                                            log("Usage access settings unavailable: " + ex.getMessage());
+                                        }
                                     }
                                     dialogInterface.dismiss();
                                 })
@@ -539,7 +531,11 @@ public class SettingsActivity extends AppCompatActivity implements PreferenceFra
                     .setPositiveButton(getString(R.string.authorize_button_text), (dialogInterface, i) -> {
                         Intent intent = new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS);
                         intent.setData(Uri.parse("package:" + requireContext().getPackageName()));
-                        startActivity(intent);
+                        try {
+                            startActivity(intent);
+                        } catch (ActivityNotFoundException e) {
+                            log("Write settings screen unavailable: " + e.getMessage());
+                        }
                     })
                     .setNegativeButton(getString(R.string.deny_button_text), (dialogInterface, i) -> dialogInterface.dismiss())
                     .show();
@@ -598,9 +594,12 @@ public class SettingsActivity extends AppCompatActivity implements PreferenceFra
                     return;
                 }
 
+                String newPeriod = formatTime(startHour, startMinute) + "-" + formatTime(hourOfDay, minute);
                 ArrayList<String> periods = getSortedCustomDozePeriods(sharedPreferences);
-                periods.add(formatTime(startHour, startMinute) + "-" + formatTime(hourOfDay, minute));
-                saveCustomDozePeriods(sharedPreferences, preference, periods);
+                if (!periods.contains(newPeriod)) {
+                    periods.add(newPeriod);
+                    saveCustomDozePeriods(sharedPreferences, preference, periods);
+                }
             }, 7, 0, true);
             dialog.setTitle(getString(R.string.custom_doze_period_end_title));
             dialog.show();
@@ -646,34 +645,52 @@ public class SettingsActivity extends AppCompatActivity implements PreferenceFra
 
         public void resetForceDoze() {
             Context context = requireContext();
+            Context appContext = context.getApplicationContext();
             String pkg = context.getPackageName();
             log("Starting ForceDoze reset procedure");
             if (Utils.isMyServiceRunning(ForceDozeService.class, context)) {
                 log("Stopping ForceDozeService");
                 Utils.stopForceDozeService(context);
             }
-            log("Enabling sensors, just in case they are disabled");
-            executeCommand("dumpsys sensorservice enable");
-            log("Disabling and re-enabling Doze mode");
-            executeCommand("dumpsys deviceidle disable all");
-            executeCommand("dumpsys deviceidle enable all");
-            log("Resetting app preferences");
-            PreferenceManager.getDefaultSharedPreferences(context).edit().clear().apply();
-            log("Trying to revoke permissions");
-            executeCommand("pm revoke " + pkg + " android.permission.DUMP");
-            executeCommand("pm revoke " + pkg + " android.permission.READ_LOGS");
-            executeCommand("pm revoke " + pkg + " android.permission.READ_PHONE_STATE");
-            executeCommand("pm revoke " + pkg + " android.permission.WRITE_SECURE_SETTINGS");
-            executeCommand("pm revoke " + pkg + " android.permission.WRITE_SETTINGS");
-            log("ForceDoze reset procedure complete");
-            new MaterialAlertDialogBuilder(context)
-                    .setTitle(getString(R.string.reset_complete_dialog_title))
-                    .setMessage(getString(R.string.reset_complete_dialog_text))
-                    .setPositiveButton(getString(R.string.okay_button_text), (dialogInterface, i) -> {
-                        dialogInterface.dismiss();
-                        ProcessPhoenix.triggerRebirth(context);
-                    })
-                    .show();
+            List<String> resetCommands = Arrays.asList(
+                    "dumpsys sensorservice enable",
+                    "dumpsys deviceidle disable all",
+                    "dumpsys deviceidle enable all",
+                    "pm revoke " + pkg + " android.permission.DUMP",
+                    "pm revoke " + pkg + " android.permission.READ_LOGS",
+                    "pm revoke " + pkg + " android.permission.READ_PHONE_STATE",
+                    "pm revoke " + pkg + " android.permission.WRITE_SECURE_SETTINGS"
+            );
+            Runnable finishReset = () -> AppExecutors.runOnMain(() -> {
+                log("Resetting app preferences");
+                PreferenceManager.getDefaultSharedPreferences(appContext).edit().clear().apply();
+                log("ForceDoze reset procedure complete");
+                if (!isAdded() || getContext() == null) {
+                    return;
+                }
+                Context dialogContext = getContext();
+                new MaterialAlertDialogBuilder(dialogContext)
+                        .setTitle(getString(R.string.reset_complete_dialog_title))
+                        .setMessage(getString(R.string.reset_complete_dialog_text))
+                        .setPositiveButton(getString(R.string.okay_button_text), (dialogInterface, i) -> {
+                            dialogInterface.dismiss();
+                            ProcessPhoenix.triggerRebirth(appContext);
+                        })
+                        .show();
+            });
+            if (isSuAvailable || isShizukuAvailable) {
+                ShellHelper.runRootBatchAsync(appContext, resetCommands, (exitCode, stdout, stderr) -> {
+                    printShellOutput(stdout);
+                    printShellOutput(stderr);
+                    finishReset.run();
+                });
+            } else {
+                ShellHelper.runNonRootBatchAsync(appContext, resetCommands, (exitCode, stdout, stderr) -> {
+                    printShellOutput(stdout);
+                    printShellOutput(stderr);
+                    finishReset.run();
+                });
+            }
         }
 
         private void setPreferenceState(Preference pref, boolean enabled, int summaryResId) {
@@ -729,6 +746,36 @@ public class SettingsActivity extends AppCompatActivity implements PreferenceFra
         @Override
         public void onSharedPreferenceChanged(SharedPreferences prefs, @Nullable String key) {
             if (!isAdded() || (key != null && IGNORED_RELOAD_KEYS.contains(key))) {
+                return;
+            }
+            Context ctx = getContext();
+            if ("executionMode".equals(key) && ctx != null) {
+                if (Utils.isShizukuMode(ctx)) {
+                    initializeShizuku();
+                    ShizukuHandler.getInstance(ctx).requestShizukuPermission();
+                    if (isShizukuAvailable) {
+                        Utils.grantPermissionsViaShizuku(ctx);
+                    }
+                    toggleRootFeatures(isShizukuAvailable);
+                } else {
+                    toggleRootFeatures(isSuAvailable);
+                    if (!isSuAvailable) {
+                        AppExecutors.runAsync(
+                                ShellHelper::checkRootAccess,
+                                hasRoot -> {
+                                    isSuAvailable = Boolean.TRUE.equals(hasRoot);
+                                    toggleRootFeatures(isSuAvailable);
+                                },
+                                e -> {
+                                    isSuAvailable = false;
+                                    toggleRootFeatures(false);
+                                });
+                    }
+                }
+                if (prefs.getBoolean("serviceEnabled", false)) {
+                    Utils.stopForceDozeService(ctx);
+                    Utils.startForceDozeService(ctx);
+                }
                 return;
             }
             if ("customDozePeriods".equals(key)) {
