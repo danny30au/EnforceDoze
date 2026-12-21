@@ -36,7 +36,7 @@ class NotificationService : NotificationListenerService() {
         }
     }
 
-    fun getPlayingPackageName(callback: (String?) -> Unit?) {
+    fun getPlayingPackageName(callback: (String?) -> Unit) {
         try {
             val playingPackage = getMediaNotifications()
                 .asSequence()

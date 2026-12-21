@@ -75,8 +75,6 @@ public class ForceDozeService extends Service {
     private static volatile boolean dataTransactionCodeResolved = false;
     private static volatile int cachedNotificationTransactionCode = -1;
     private static volatile boolean notificationTransactionCodeResolved = false;
-    private static volatile int cachedSensorPrivacyTransactionCode = -1;
-    private static volatile boolean sensorPrivacyTransactionCodeResolved = false;
 
     private final Object wakeLockLock = new Object();
 
@@ -1070,28 +1068,12 @@ public class ForceDozeService extends Service {
     }
 
     private static int getSensorPrivacyTransactionCode() {
-        if (!sensorPrivacyTransactionCodeResolved) {
-            synchronized (ForceDozeService.class) {
-                if (!sensorPrivacyTransactionCodeResolved) {
-                    sensorPrivacyTransactionCodeResolved = true;
-                    try {
-                        @SuppressLint("PrivateApi") Field field = Class.forName("android.hardware.ISensorPrivacyManager$Stub")
-                                .getDeclaredField("TRANSACTION_setSensorPrivacy");
-                        field.setAccessible(true);
-                        cachedSensorPrivacyTransactionCode = field.getInt(null);
-                    } catch (Exception e) {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            cachedSensorPrivacyTransactionCode = 9;
-                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            cachedSensorPrivacyTransactionCode = 8;
-                        } else {
-                            cachedSensorPrivacyTransactionCode = 4;
-                        }
-                    }
-                }
-            }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return 9;
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            return 8;
         }
-        return cachedSensorPrivacyTransactionCode;
+        return 4;
     }
 
     public void setAllSensorsState(Context context, boolean enabled) {
@@ -1263,7 +1245,7 @@ public class ForceDozeService extends Service {
                 if (notifService != null) {
                     notifService.getPlayingPackageName((String packageName) -> {
                         actualEnterDozeHandleNetwork(context, packageName);
-                        return null;
+                        return kotlin.Unit.INSTANCE;
                     });
                     return;
                 }
