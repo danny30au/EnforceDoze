@@ -34,14 +34,16 @@ public class RequestIgnoreBatteryActivity extends AppCompatActivity {
                     finish();
                 });
 
-        Intent requestIntent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
-        requestIntent.setData(Uri.parse("package:" + getPackageName()));
-        try {
-            launcher.launch(requestIntent);
-        } catch (ActivityNotFoundException e) {
-            Log.e(TAG, "No activity to handle ignore battery optimization request", e);
-            LocalEvents.send(new Intent(ACTION_IGNORE_RESULT).putExtra(EXTRA_IGNORED, false));
-            finish();
+        if (savedInstanceState == null) {
+            Intent requestIntent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+            requestIntent.setData(Uri.parse("package:" + getPackageName()));
+            try {
+                launcher.launch(requestIntent);
+            } catch (ActivityNotFoundException e) {
+                Log.e(TAG, "No activity to handle ignore battery optimization request", e);
+                LocalEvents.send(new Intent(ACTION_IGNORE_RESULT).putExtra(EXTRA_IGNORED, false));
+                finish();
+            }
         }
     }
 }

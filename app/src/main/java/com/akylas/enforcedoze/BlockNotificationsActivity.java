@@ -206,10 +206,11 @@ public class BlockNotificationsActivity extends AppCompatActivity {
     }
 
     public void verifyAndRemovePackage(String packageName) {
-        if (!blockedPackages.contains(packageName)) {
+        String trimmed = packageName != null ? packageName.trim() : "";
+        if (!blockedPackages.contains(trimmed)) {
             displayDialog(getString(R.string.info_text), getString(R.string.app_doesnt_exist_in_blocklist));
         } else {
-            modifyBlockList(packageName, true);
+            modifyBlockList(trimmed, true);
             loadPackagesFromBlockList();
         }
     }

@@ -128,4 +128,38 @@ public class EnforceDozeUnitTest {
         assertEquals("ACTIVE",
                 ForceDozeService.parseDeviceIdleStateString(null, false));
     }
+
+    @Test
+    public void parseStrictBoolean_acceptsOnlyBooleanLiterals() {
+        assertEquals(Boolean.TRUE, Utils.parseStrictBoolean("true"));
+        assertEquals(Boolean.TRUE, Utils.parseStrictBoolean("TRUE"));
+        assertEquals(Boolean.FALSE, Utils.parseStrictBoolean(" false "));
+        assertNull(Utils.parseStrictBoolean("yes"));
+        assertNull(Utils.parseStrictBoolean("1"));
+        assertNull(Utils.parseStrictBoolean(""));
+        assertNull(Utils.parseStrictBoolean(null));
+    }
+
+    @Test
+    public void parseValidatedDelaySeconds_enforcesBoundsAndRejectsInvalid() {
+        assertEquals(Integer.valueOf(0), Utils.parseValidatedDelaySeconds("0"));
+        assertEquals(Integer.valueOf(1800), Utils.parseValidatedDelaySeconds("1800"));
+        assertEquals(Integer.valueOf(30), Utils.parseValidatedDelaySeconds(" 30 "));
+        assertNull(Utils.parseValidatedDelaySeconds("-1"));
+        assertNull(Utils.parseValidatedDelaySeconds("1801"));
+        assertNull(Utils.parseValidatedDelaySeconds("abc"));
+        assertNull(Utils.parseValidatedDelaySeconds(null));
+    }
+
+    @Test
+    public void parseFocusedAppFromLines_skipsNullCurrentFocusAndFindsResumedActivity() {
+        assertEquals("com.example.app", ForceDozeService.parseFocusedAppFromLines(List.of(
+                "  mCurrentFocus=null",
+                "  mResumedActivity: ActivityRecord{a1b2c3d u0 com.example.app/.MainActivity t42}")));
+        assertEquals("", ForceDozeService.parseFocusedAppFromLines(List.of(
+                "  mCurrentFocus=null",
+                "  mFocusedApp=null")));
+        assertEquals("", ForceDozeService.parseFocusedAppFromLines(List.of()));
+        assertEquals("", ForceDozeService.parseFocusedAppFromLines(null));
+    }
 }

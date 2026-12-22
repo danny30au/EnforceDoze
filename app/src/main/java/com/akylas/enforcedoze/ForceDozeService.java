@@ -77,6 +77,7 @@ public class ForceDozeService extends Service {
     private static volatile boolean notificationTransactionCodeResolved = false;
 
     private final Object wakeLockLock = new Object();
+    private final Object scheduleLock = new Object();
 
     volatile boolean isSuAvailable = false;
     volatile boolean isShizukuAvailable = false;
@@ -84,7 +85,7 @@ public class ForceDozeService extends Service {
     boolean disableWhenCharging = true;
     boolean disableMotionSensors = true;
     boolean useAutoRotateAndBrightnessFix = false;
-    boolean showPersistentNotif = false;
+    boolean showPersistentNotif = true;
     boolean ignoreLockscreenTimeout = false;
     boolean waitForUnlock = false;
     boolean turnOffAllSensorsInDoze = false;
@@ -105,7 +106,13 @@ public class ForceDozeService extends Service {
     boolean wasBluetoothOn = false;
     boolean wasGPSOn = false;
     boolean wasHotSpotTurnedOn = false;
-    volatile boolean dozeNetworkModified = false;
+    volatile boolean modifiedAirplane = false;
+    volatile boolean modifiedBluetooth = false;
+    volatile boolean modifiedGPS = false;
+    volatile boolean modifiedWiFi = false;
+    volatile boolean modifiedData = false;
+    volatile boolean modifiedBatterySaver = false;
+    volatile boolean modifiedAllSensors = false;
     volatile boolean dozeBiometricsModified = false;
     boolean maintenance = false;
     boolean disableStats = false;
@@ -234,7 +241,7 @@ public class ForceDozeService extends Service {
         LocalEvents.register(LocalEvents.ACTION_RELOAD_NOTIFICATION_BLOCKLIST, reloadNotificationBlocklistListener);
         LocalEvents.register(LocalEvents.ACTION_RELOAD_APP_BLOCKLIST, reloadAppsBlocklistListener);
         LocalEvents.register(RequestIgnoreBatteryActivity.ACTION_IGNORE_RESULT, ignoreBatteryResultListener);
-        ContextCompat.registerReceiver(this, localDozeReceiver, filter, ContextCompat.RECEIVER_EXPORTED);
+        ContextCompat.registerReceiver(this, localDozeReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED);
 
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(getApplicationContext());
         loadPreferences(prefs);
@@ -291,7 +298,7 @@ public class ForceDozeService extends Service {
         whitelistCurrentApp = prefs.getBoolean("whitelistCurrentApp", false);
         ignoreLockscreenTimeout = prefs.getBoolean("ignoreLockscreenTimeout", true);
         waitForUnlock = prefs.getBoolean("waitForUnlock", false);
-        dozeEnterDelay = prefs.getInt("dozeEnterDelay", 0);
+        dozeEnterDelay = Math.max(0, prefs.getInt("dozeEnterDelay", 0));
         useAutoRotateAndBrightnessFix = prefs.getBoolean("autoRotateAndBrightnessFix", false);
         sensorWhitelistPackage = prefs.getString("sensorWhitelistPackage", "");
         disableMotionSensors = prefs.getBoolean("disableMotionSensors", true);
@@ -327,10 +334,12 @@ public class ForceDozeService extends Service {
             shizukuHandler.removeAvailabilityChangeListener(shizukuAvailabilityListener);
         }
 
-        enterDozeFuture = cancelFuture(enterDozeFuture);
-        disableSensorsFuture = cancelFuture(disableSensorsFuture);
-        enableSensorsFuture = cancelFuture(enableSensorsFuture);
-        updateNotifFuture = cancelFuture(updateNotifFuture);
+        synchronized (scheduleLock) {
+            enterDozeFuture = cancelFuture(enterDozeFuture);
+            disableSensorsFuture = cancelFuture(disableSensorsFuture);
+            enableSensorsFuture = cancelFuture(enableSensorsFuture);
+            updateNotifFuture = cancelFuture(updateNotifFuture);
+        }
         releaseTempWakeLock();
 
         Context appContext = getApplicationContext();
@@ -386,6 +395,7 @@ public class ForceDozeService extends Service {
     public void reloadSettings() {
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(getApplicationContext());
         loadPreferences(prefs);
+        isSuAvailable = prefs.getBoolean("isSuAvailable", false);
         log("EnforceDoze settings reloaded (dozeUsageData=" + dozeUsageData.size() + ")");
         updateForegroundNotification();
     }
@@ -571,25 +581,27 @@ public class ForceDozeService extends Service {
         }
 
         if (disableMotionSensors) {
-            disableSensorsFuture = cancelFuture(disableSensorsFuture);
-            enableSensorsFuture = cancelFuture(enableSensorsFuture);
-            disableSensorsFuture = AppExecutors.schedule(() -> {
-                log("Disabling motion sensors");
-                String whitelist = sensorWhitelistPackage;
-                if (whitelist == null || whitelist.isEmpty()) {
-                    executeCommand("dumpsys sensorservice restrict");
-                } else if (Utils.isValidPackageName(whitelist)) {
-                    log("Package " + whitelist + " is whitelisted from sensorservice");
-                    executeCommand("dumpsys sensorservice restrict " + whitelist);
-                } else {
-                    log("Rejected invalid sensorWhitelistPackage: " + whitelist);
-                    executeCommand("dumpsys sensorservice restrict");
-                }
-            }, SENSOR_TOGGLE_DELAY_MS, TimeUnit.MILLISECONDS);
+            synchronized (scheduleLock) {
+                disableSensorsFuture = cancelFuture(disableSensorsFuture);
+                enableSensorsFuture = cancelFuture(enableSensorsFuture);
+                disableSensorsFuture = AppExecutors.schedule(() -> {
+                    log("Disabling motion sensors");
+                    String whitelist = sensorWhitelistPackage;
+                    if (whitelist == null || whitelist.isEmpty()) {
+                        executeCommand("dumpsys sensorservice restrict");
+                    } else if (Utils.isValidPackageName(whitelist)) {
+                        log("Package " + whitelist + " is whitelisted from sensorservice");
+                        executeCommand("dumpsys sensorservice restrict " + whitelist);
+                    } else {
+                        log("Rejected invalid sensorWhitelistPackage: " + whitelist);
+                        executeCommand("dumpsys sensorservice restrict");
+                    }
+                }, SENSOR_TOGGLE_DELAY_MS, TimeUnit.MILLISECONDS);
+            }
         } else {
             log("Not disabling motion sensors because disableMotionSensors=false");
         }
-        enterDozeHandleNetwork(context);
+        enterDozeHandleNetwork(context, false);
     }
 
     private void reEnableBlockedAppsAndNotifications() {
@@ -611,6 +623,7 @@ public class ForceDozeService extends Service {
     private void exitDoze(String newDeviceIdleState, boolean immediateSensors) {
         long now = System.currentTimeMillis();
         long enterMs = timeEnterDoze;
+        timeEnterDoze = 0L;
         timeExitDoze = now;
         Context appContext = getApplicationContext();
         boolean charging = Utils.isConnectedToCharger(appContext);
@@ -630,29 +643,33 @@ public class ForceDozeService extends Service {
         reEnableBlockedAppsAndNotifications();
 
         if (disableMotionSensors) {
-            disableSensorsFuture = cancelFuture(disableSensorsFuture);
-            enableSensorsFuture = cancelFuture(enableSensorsFuture);
-            if (immediateSensors) {
-                executeCommand("dumpsys sensorservice enable");
-            } else {
-                enableSensorsFuture = AppExecutors.schedule(() -> {
-                    log("Re-enabling motion sensors");
+            synchronized (scheduleLock) {
+                disableSensorsFuture = cancelFuture(disableSensorsFuture);
+                enableSensorsFuture = cancelFuture(enableSensorsFuture);
+                if (immediateSensors) {
                     executeCommand("dumpsys sensorservice enable");
-                    autoRotateBrightnessFix();
-                }, SENSOR_TOGGLE_DELAY_MS, TimeUnit.MILLISECONDS);
+                } else {
+                    enableSensorsFuture = AppExecutors.schedule(() -> {
+                        log("Re-enabling motion sensors");
+                        executeCommand("dumpsys sensorservice enable");
+                        autoRotateBrightnessFix();
+                    }, SENSOR_TOGGLE_DELAY_MS, TimeUnit.MILLISECONDS);
+                }
             }
         }
 
         if (showPersistentNotif && !immediateSensors) {
-            updateNotifFuture = cancelFuture(updateNotifFuture);
             final long exitMs = timeExitDoze;
             final int mins = enterMs > 0 && exitMs >= enterMs ? Utils.diffInMins(enterMs, exitMs) : 0;
             final int drain = (enterMs > 0 && !charging) ? (lastDozeEnterBatteryLife - lastDozeExitBatteryLife) : 0;
             final String screenOff = lastScreenOff;
-            updateNotifFuture = AppExecutors.schedule(
-                    () -> updatePersistentNotification(screenOff, mins, drain),
-                    SENSOR_TOGGLE_DELAY_MS,
-                    TimeUnit.MILLISECONDS);
+            synchronized (scheduleLock) {
+                updateNotifFuture = cancelFuture(updateNotifFuture);
+                updateNotifFuture = AppExecutors.schedule(
+                        () -> updatePersistentNotification(screenOff, mins, drain),
+                        SENSOR_TOGGLE_DELAY_MS,
+                        TimeUnit.MILLISECONDS);
+            }
         }
     }
 
@@ -711,16 +728,27 @@ public class ForceDozeService extends Service {
         return latest != null ? latest.getPackageName() : null;
     }
 
+    @NonNull
+    static String parseFocusedAppFromLines(@Nullable List<String> lines) {
+        if (lines == null || lines.isEmpty()) {
+            return "";
+        }
+        for (String line : lines) {
+            Matcher m = FOCUSED_APP_PATTERN.matcher(line);
+            if (m.find()) {
+                String match = m.group(1);
+                if (match != null && !match.isEmpty()) {
+                    return match;
+                }
+            }
+        }
+        return "";
+    }
+
     public void getFocusedApps(OnGetFocusedApp callback) {
         executeCommandWithRoot("dumpsys activity activities | grep -E 'CurrentFocus|ResumedActivity|FocusedApp'",
                 (exitCode, stdout, stderr) -> {
-                    String result = "";
-                    if (exitCode == 0 && !stdout.isEmpty()) {
-                        Matcher m = FOCUSED_APP_PATTERN.matcher(stdout.get(0));
-                        if (m.find()) {
-                            result = m.group(1);
-                        }
-                    }
+                    String result = exitCode == 0 ? parseFocusedAppFromLines(stdout) : "";
                     callback.onGetFocusedApps(parseFocusedApps(result));
                 });
     }
@@ -1162,7 +1190,45 @@ public class ForceDozeService extends Service {
     }
 
     public void actualEnterDozeHandleNetwork(Context context, @Nullable String packageName) {
-        log("playingPackageName: " + packageName);
+        actualEnterDozeHandleNetwork(context, packageName, false);
+    }
+
+    private void actualEnterDozeHandleNetwork(Context context, @Nullable String packageName, boolean isMaintenanceReentry) {
+        if (!RUNNING.get() || Utils.isScreenOn(context)) {
+            return;
+        }
+        log("playingPackageName: " + packageName + " (maintenanceReentry=" + isMaintenanceReentry + ")");
+        boolean privileged = isSuAvailable || isShizukuAvailable;
+        List<String> batchCommands = new ArrayList<>();
+
+        if (isMaintenanceReentry) {
+            boolean allowRadioToggle = ignoreIfHotspot || !wasHotSpotTurnedOn;
+            if (modifiedAirplane && allowRadioToggle && packageName == null && privileged) {
+                log("Re-enabling airplane after maintenance");
+                batchCommands.add("settings put global airplane_mode_on 1");
+                batchCommands.add("am broadcast -a android.intent.action.AIRPLANE_MODE --ez state true");
+            }
+            if (modifiedWiFi && allowRadioToggle && packageName == null) {
+                log("Re-disabling WiFi after maintenance");
+                if (privileged) {
+                    batchCommands.add("svc wifi disable");
+                } else {
+                    disableWiFi();
+                }
+            }
+            if (modifiedData && allowRadioToggle && (packageName == null || wasWiFiTurnedOn) && privileged) {
+                log("Re-disabling mobile data after maintenance");
+                batchCommands.add("svc data disable");
+            }
+            if (!batchCommands.isEmpty()) {
+                ShellHelper.runRootBatchAsync(getApplicationContext(), batchCommands, (exitCode, stdout, stderr) -> {
+                    printShellOutput(stdout);
+                    printShellOutput(stderr);
+                });
+            }
+            return;
+        }
+
         boolean needHotspotCheck = !ignoreIfHotspot && (turnOnAirplaneInDoze || turnOffWiFiInDoze || turnOffDataInDoze);
         wasHotSpotTurnedOn = needHotspotCheck && Utils.isHotspotEnabled(context);
         boolean allowRadioToggle = ignoreIfHotspot || !wasHotSpotTurnedOn;
@@ -1174,14 +1240,10 @@ public class ForceDozeService extends Service {
         wasGPSOn = turnOffGPSInDoze && Utils.isLocationEnabled(getContentResolver());
         wasBatterySaverOn = turnOnBatterySaverInDoze && Utils.isBatterySaverEnabled(getContentResolver());
 
-        boolean privileged = isSuAvailable || isShizukuAvailable;
-        List<String> batchCommands = new ArrayList<>();
-        boolean modified = false;
-
         if (turnOffAllSensorsInDoze && privileged) {
             log("Disabling All sensors");
             batchCommands.add("service call sensor_privacy " + getSensorPrivacyTransactionCode() + " i32 1");
-            modified = true;
+            modifiedAllSensors = true;
         }
         if (turnOffBiometricsInDoze && privileged) {
             log("Disabling Biometrics");
@@ -1194,23 +1256,23 @@ public class ForceDozeService extends Service {
         if (turnOnBatterySaverInDoze && privileged && !wasBatterySaverOn) {
             log("Enabling Battery Saver");
             batchCommands.add("settings put global low_power 1");
-            modified = true;
+            modifiedBatterySaver = true;
         }
         if (turnOnAirplaneInDoze && allowRadioToggle && !wasAirplaneOn && packageName == null && privileged) {
             log("Enabling airplane");
             batchCommands.add("settings put global airplane_mode_on 1");
             batchCommands.add("am broadcast -a android.intent.action.AIRPLANE_MODE --ez state true");
-            modified = true;
+            modifiedAirplane = true;
         }
         if (turnOffBluetoothInDoze && wasBluetoothOn && packageName == null && privileged) {
             log("Disabling Bluetooth");
             batchCommands.add("svc bluetooth disable");
-            modified = true;
+            modifiedBluetooth = true;
         }
         if (turnOffGPSInDoze && wasGPSOn && packageName == null && privileged) {
             log("Disabling GPS/Location");
             batchCommands.add("settings put secure location_mode " + Settings.Secure.LOCATION_MODE_OFF);
-            modified = true;
+            modifiedGPS = true;
         }
         if (turnOffWiFiInDoze && allowRadioToggle && wasWiFiTurnedOn && packageName == null) {
             log("Disabling WiFi");
@@ -1219,12 +1281,12 @@ public class ForceDozeService extends Service {
             } else {
                 disableWiFi();
             }
-            modified = true;
+            modifiedWiFi = true;
         }
         if (turnOffDataInDoze && wasMobileDataTurnedOn && allowRadioToggle && (packageName == null || wasWiFiTurnedOn) && privileged) {
             log("Disabling mobile data");
             batchCommands.add("svc data disable");
-            modified = true;
+            modifiedData = true;
         }
 
         if (!batchCommands.isEmpty()) {
@@ -1233,18 +1295,19 @@ public class ForceDozeService extends Service {
                 printShellOutput(stderr);
             });
         }
-        if (modified) {
-            dozeNetworkModified = true;
-        }
     }
 
     public void enterDozeHandleNetwork(Context context) {
+        enterDozeHandleNetwork(context, false);
+    }
+
+    private void enterDozeHandleNetwork(Context context, boolean isMaintenanceReentry) {
         if (whitelistMusicAppNetwork) {
             try {
                 NotificationService notifService = NotificationService.Companion.getInstance();
                 if (notifService != null) {
                     notifService.getPlayingPackageName((String packageName) -> {
-                        actualEnterDozeHandleNetwork(context, packageName);
+                        actualEnterDozeHandleNetwork(context, packageName, isMaintenanceReentry);
                         return kotlin.Unit.INSTANCE;
                     });
                     return;
@@ -1253,7 +1316,12 @@ public class ForceDozeService extends Service {
                 log("Failed to inspect playing media session: " + e.getMessage());
             }
         }
-        actualEnterDozeHandleNetwork(context, null);
+        actualEnterDozeHandleNetwork(context, null, isMaintenanceReentry);
+    }
+
+    private boolean hasAnyNetworkModification() {
+        return modifiedAirplane || modifiedBluetooth || modifiedGPS
+                || modifiedWiFi || modifiedData || modifiedAllSensors || modifiedBatterySaver;
     }
 
     public void leaveDozeHandleNetwork(Context context) {
@@ -1261,26 +1329,26 @@ public class ForceDozeService extends Service {
     }
 
     private void leaveDozeHandleNetwork(Context context, boolean forMaintenanceOnly) {
-        if (!dozeNetworkModified) {
+        if (!hasAnyNetworkModification()) {
             return;
         }
         boolean privileged = isSuAvailable || isShizukuAvailable;
         List<String> batchCommands = new ArrayList<>();
 
-        if (turnOnAirplaneInDoze && !wasAirplaneOn && privileged) {
+        if (modifiedAirplane && privileged) {
             log("Disabling Airplane");
             batchCommands.add("settings put global airplane_mode_on 0");
             batchCommands.add("am broadcast -a android.intent.action.AIRPLANE_MODE --ez state false");
         }
-        if (turnOffBluetoothInDoze && wasBluetoothOn && privileged && !forMaintenanceOnly) {
+        if (modifiedBluetooth && privileged && !forMaintenanceOnly) {
             log("Enabling Bluetooth");
             batchCommands.add("svc bluetooth enable");
         }
-        if (turnOffGPSInDoze && wasGPSOn && privileged && !forMaintenanceOnly) {
+        if (modifiedGPS && privileged && !forMaintenanceOnly) {
             log("Enabling GPS/Location");
             batchCommands.add("settings put secure location_mode " + Settings.Secure.LOCATION_MODE_HIGH_ACCURACY);
         }
-        if (turnOffWiFiInDoze && wasWiFiTurnedOn) {
+        if (modifiedWiFi) {
             log("Enabling WiFi");
             if (privileged) {
                 batchCommands.add("svc wifi enable");
@@ -1288,15 +1356,15 @@ public class ForceDozeService extends Service {
                 enableWiFi();
             }
         }
-        if (turnOffAllSensorsInDoze && privileged && !forMaintenanceOnly) {
+        if (modifiedAllSensors && privileged && !forMaintenanceOnly) {
             log("Enabling All sensors");
             batchCommands.add("service call sensor_privacy " + getSensorPrivacyTransactionCode() + " i32 0");
         }
-        if (turnOnBatterySaverInDoze && !wasBatterySaverOn && privileged && !forMaintenanceOnly) {
+        if (modifiedBatterySaver && privileged && !forMaintenanceOnly) {
             log("Disabling battery saver");
             batchCommands.add("settings put global low_power 0");
         }
-        if (turnOffDataInDoze && wasMobileDataTurnedOn && privileged) {
+        if (modifiedData && privileged) {
             log("Enabling mobile data");
             batchCommands.add("svc data enable");
         }
@@ -1308,7 +1376,13 @@ public class ForceDozeService extends Service {
             });
         }
         if (!forMaintenanceOnly) {
-            dozeNetworkModified = false;
+            modifiedAirplane = false;
+            modifiedBluetooth = false;
+            modifiedGPS = false;
+            modifiedWiFi = false;
+            modifiedData = false;
+            modifiedAllSensors = false;
+            modifiedBatterySaver = false;
             wasWiFiTurnedOn = false;
             wasBatterySaverOn = false;
             wasMobileDataTurnedOn = false;
@@ -1332,12 +1406,14 @@ public class ForceDozeService extends Service {
         } else {
             log("Cancelling enterDoze() because user turned on screen before "
                     + (ignoreLockscreenTimeout ? delay : time) + "ms elapsed");
-            enterDozeFuture = cancelFuture(enterDozeFuture);
+            synchronized (scheduleLock) {
+                enterDozeFuture = cancelFuture(enterDozeFuture);
+            }
             reEnableBlockedAppsAndNotifications();
         }
     }
 
-    private void acquireTempWakeLock() {
+    private void acquireTempWakeLock(long delayMs) {
         synchronized (wakeLockLock) {
             if (pm == null) {
                 return;
@@ -1346,8 +1422,9 @@ public class ForceDozeService extends Service {
                 tempWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "forcedoze:tempWakelock");
                 tempWakeLock.setReferenceCounted(false);
             }
-            log("Acquiring temporary wakelock (ForceDozeTempWakelock)");
-            tempWakeLock.acquire(TEMP_WAKELOCK_TIMEOUT_MS);
+            long timeoutMs = Math.min(TEMP_WAKELOCK_TIMEOUT_MS, Math.max(30_000L, delayMs + 15_000L));
+            log("Acquiring temporary wakelock (ForceDozeTempWakelock) for up to " + timeoutMs + "ms");
+            tempWakeLock.acquire(timeoutMs);
         }
     }
 
@@ -1369,18 +1446,20 @@ public class ForceDozeService extends Service {
     }
 
     private void scheduleEnterDozeAfterDelay(@NonNull Context context) {
-        int delay = dozeEnterDelay * 1000;
+        int delay = Math.max(0, dozeEnterDelay) * 1000;
         log("Doze delay: " + delay + "ms");
         if (ignoreLockscreenTimeout) {
-            if (dozeEnterDelay == 0) {
+            if (delay == 0) {
                 log("Ignoring lockscreen timeout value and entering Doze immediately");
                 enterDoze(context);
             } else {
                 log("Waiting for " + delay + "ms and then entering Doze");
-                acquireTempWakeLock();
-                enterDozeFuture = cancelFuture(enterDozeFuture);
-                enterDozeFuture = AppExecutors.schedule(
-                        () -> enterDoze(context), delay, TimeUnit.MILLISECONDS);
+                acquireTempWakeLock(delay);
+                synchronized (scheduleLock) {
+                    enterDozeFuture = cancelFuture(enterDozeFuture);
+                    enterDozeFuture = AppExecutors.schedule(
+                            () -> enterDoze(context), delay, TimeUnit.MILLISECONDS);
+                }
             }
         } else {
             int time = Settings.Secure.getInt(getContentResolver(), "lock_screen_lock_after_timeout", 5000);
@@ -1389,12 +1468,14 @@ public class ForceDozeService extends Service {
             }
             time = time + delay;
             log("Waiting for " + time + "ms and then entering Doze");
-            if (Utils.isLockscreenTimeoutValueTooHigh(getContentResolver())) {
-                acquireTempWakeLock();
+            if (time >= 5000) {
+                acquireTempWakeLock(time);
             }
-            enterDozeFuture = cancelFuture(enterDozeFuture);
-            enterDozeFuture = AppExecutors.schedule(
-                    () -> enterDoze(context), time, TimeUnit.MILLISECONDS);
+            synchronized (scheduleLock) {
+                enterDozeFuture = cancelFuture(enterDozeFuture);
+                enterDozeFuture = AppExecutors.schedule(
+                        () -> enterDoze(context), time, TimeUnit.MILLISECONDS);
+            }
         }
     }
 
@@ -1437,12 +1518,23 @@ public class ForceDozeService extends Service {
                 }
             } else if (Intent.ACTION_POWER_CONNECTED.equals(action)) {
                 String newDeviceIdleState = getDeviceIdleState();
-                if (disableWhenCharging && (newDeviceIdleState.equals("IDLE") || !Utils.isScreenOn(context))) {
-                    log("Charger connected, exiting Doze mode");
-                    enterDozeFuture = cancelFuture(enterDozeFuture);
+                boolean isDozing = "IDLE".equals(newDeviceIdleState)
+                        || "IDLE_MAINTENANCE".equals(newDeviceIdleState)
+                        || timeEnterDoze > 0
+                        || (pm != null && pm.isDeviceIdleMode());
+                if (disableWhenCharging && (isDozing || !Utils.isScreenOn(context))) {
+                    log("Charger connected, exiting Doze mode (isDozing=" + isDozing + ")");
+                    synchronized (scheduleLock) {
+                        enterDozeFuture = cancelFuture(enterDozeFuture);
+                    }
+                    releaseTempWakeLock();
                     leaveDozeHandleNetwork(context, false);
                     restoreBiometricsIfModified(context);
-                    exitDoze(newDeviceIdleState);
+                    if (isDozing) {
+                        exitDoze(newDeviceIdleState);
+                    } else {
+                        reEnableBlockedAppsAndNotifications();
+                    }
                 }
             } else if (Intent.ACTION_POWER_DISCONNECTED.equals(action)) {
                 if (disableWhenCharging && !Utils.isScreenOn(context)) {
@@ -1463,7 +1555,7 @@ public class ForceDozeService extends Service {
                         if ("IDLE_MAINTENANCE".equals(newState)) {
                             if (!maintenance) {
                                 log("Device exited Doze for maintenance");
-                                if (!disableStats) {
+                                if (!disableStats && !Utils.isConnectedToCharger(getApplicationContext())) {
                                     recordDozeStat(
                                             System.currentTimeMillis(),
                                             Utils.getBatteryLevel(getApplicationContext()),
@@ -1475,13 +1567,13 @@ public class ForceDozeService extends Service {
                         } else if ("IDLE".equals(newState)) {
                             if (maintenance) {
                                 log("Device entered Doze after maintenance");
-                                if (!disableStats) {
+                                if (!disableStats && !Utils.isConnectedToCharger(getApplicationContext())) {
                                     recordDozeStat(
                                             System.currentTimeMillis(),
                                             Utils.getBatteryLevel(getApplicationContext()),
                                             "ENTER_MAINTENANCE");
                                 }
-                                enterDozeHandleNetwork(context);
+                                enterDozeHandleNetwork(context, true);
                                 maintenance = false;
                             }
                         }
@@ -1491,6 +1583,9 @@ public class ForceDozeService extends Service {
                 if (!Utils.isScreenOn(context)) {
                     log("LIGHT_DEVICE_IDLE_MODE_CHANGED received");
                     refreshDeviceIdleState(newState -> {
+                        if (Utils.isScreenOn(context)) {
+                            return;
+                        }
                         lastKnownState = newState;
                         log("Current (Light) state: " + newState);
                     });

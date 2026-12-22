@@ -43,11 +43,13 @@ import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -332,7 +334,10 @@ public class Utils {
     }
 
     public static String getDateCurrentTimeZone(long timestamp) {
-        return DATE_TIME_FORMATTER.withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(timestamp));
+        return DATE_TIME_FORMATTER
+                .withLocale(Locale.getDefault())
+                .withZone(ZoneId.systemDefault())
+                .format(Instant.ofEpochMilli(timestamp));
     }
 
     public static int getBatteryLevel(Context context) {
@@ -518,6 +523,37 @@ public class Utils {
         return !"dozeEnterDelay".equals(settingName);
     }
 
+    @Nullable
+    public static Boolean parseStrictBoolean(@Nullable String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String trimmed = raw.trim();
+        if ("true".equalsIgnoreCase(trimmed)) {
+            return Boolean.TRUE;
+        }
+        if ("false".equalsIgnoreCase(trimmed)) {
+            return Boolean.FALSE;
+        }
+        return null;
+    }
+
+    @Nullable
+    public static Integer parseValidatedDelaySeconds(@Nullable String raw) {
+        if (raw == null) {
+            return null;
+        }
+        try {
+            int parsed = Integer.parseInt(raw.trim());
+            if (parsed < 0 || parsed > 1800) {
+                return null;
+            }
+            return parsed;
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
     public static boolean isScreenOn(Context context) {
         PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
         return pm != null && pm.isInteractive();
@@ -544,7 +580,7 @@ public class Utils {
     public static void showDisabledNotification(Context context) {
         boolean showDisabledNotification = PreferenceManager.getDefaultSharedPreferences(context)
                 .getBoolean("showDisabledNotification", false);
-        if (!showDisabledNotification) {
+        if (!showDisabledNotification || !isPostNotificationPermissionGranted(context)) {
             return;
         }
 
@@ -610,28 +646,27 @@ public class Utils {
     public static void grantPermissionsViaShizuku(Context context) {
         ShizukuHandler shizukuHandler = ShizukuHandler.getInstance(context);
         String packageName = context.getPackageName();
+        List<String> commands = new ArrayList<>(3);
         if (!isDumpPermissionGranted(context)) {
-            grantPermissionViaShizuku(shizukuHandler, packageName, Manifest.permission.DUMP);
+            commands.add("pm grant " + packageName + " " + Manifest.permission.DUMP);
         }
         if (!isReadPhoneStatePermissionGranted(context)) {
-            grantPermissionViaShizuku(shizukuHandler, packageName, Manifest.permission.READ_PHONE_STATE);
+            commands.add("pm grant " + packageName + " " + Manifest.permission.READ_PHONE_STATE);
         }
         if (!isSecureSettingsPermissionGranted(context)) {
-            grantPermissionViaShizuku(shizukuHandler, packageName, Manifest.permission.WRITE_SECURE_SETTINGS);
+            commands.add("pm grant " + packageName + " " + Manifest.permission.WRITE_SECURE_SETTINGS);
         }
-    }
-
-    private static void grantPermissionViaShizuku(
-            @NonNull ShizukuHandler shizukuHandler,
-            @NonNull String packageName,
-            @NonNull String permission) {
-        logToLogcat("Utils", "Granting " + permission + " to " + packageName + " via Shizuku");
-        shizukuHandler.executeCommand("pm grant " + packageName + " " + permission,
+        if (commands.isEmpty()) {
+            return;
+        }
+        String batched = String.join("\n", commands);
+        logToLogcat("Utils", "Granting " + commands.size() + " permission(s) to " + packageName + " via Shizuku");
+        shizukuHandler.executeCommand(batched,
                 (commandCode, exitCode, stdout, stderr) -> {
                     if (exitCode == 0) {
-                        logToLogcat("Utils", permission + " granted successfully");
+                        logToLogcat("Utils", "Shizuku permissions granted successfully");
                     } else {
-                        Log.e("Utils", "Failed to grant " + permission);
+                        Log.e("Utils", "Failed to grant permissions via Shizuku (exitCode=" + exitCode + ")");
                     }
                 }, true);
     }

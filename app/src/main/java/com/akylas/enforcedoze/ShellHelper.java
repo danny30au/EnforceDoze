@@ -57,7 +57,7 @@ public final class ShellHelper {
             @NonNull Context context,
             @NonNull String command,
             @Nullable ResultCallback callback) {
-        if (tryRunViaShizuku(context, command, callback)) {
+        if (handleShizukuForPrivileged(context, command, callback)) {
             return;
         }
         AppExecutors.execute(() -> {
@@ -94,7 +94,7 @@ public final class ShellHelper {
             return;
         }
         String joined = String.join("\n", commands);
-        if (tryRunViaShizuku(context, joined, callback)) {
+        if (handleShizukuForPrivileged(context, joined, callback)) {
             return;
         }
         String[] array = commands.toArray(new String[0]);
@@ -127,6 +127,24 @@ public final class ShellHelper {
                 callback.onResult(result.getCode(), result.getOut(), result.getErr());
             }
         });
+    }
+
+    private static boolean handleShizukuForPrivileged(
+            @NonNull Context context,
+            @NonNull String command,
+            @Nullable ResultCallback callback) {
+        Context appContext = context.getApplicationContext();
+        if (!Utils.isShizukuMode(appContext)) {
+            return false;
+        }
+        if (tryRunViaShizuku(appContext, command, callback)) {
+            return true;
+        }
+        Utils.logToLogcat("ShellHelper", "Shizuku mode active but Shizuku unavailable; skipping root fallback");
+        if (callback != null) {
+            AppExecutors.execute(() -> callback.onResult(-1, Collections.emptyList(), Collections.emptyList()));
+        }
+        return true;
     }
 
     private static boolean tryRunViaShizuku(

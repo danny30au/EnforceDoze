@@ -40,12 +40,6 @@ public class AppsAdapter extends ListAdapter<AppsItem, AppsAdapter.ViewHolder> {
 
     public AppsAdapter() {
         super(DIFF_CALLBACK);
-        setHasStableIds(true);
-    }
-
-    @Override
-    public long getItemId(int position) {
-        return getItem(position).appPackageName().hashCode();
     }
 
     @NonNull

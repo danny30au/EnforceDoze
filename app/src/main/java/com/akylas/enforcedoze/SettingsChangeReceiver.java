@@ -35,14 +35,19 @@ public class SettingsChangeReceiver extends BroadcastReceiver {
         }
 
         if (Utils.isSettingBool(settingName)) {
-            Utils.updateSettingBool(context, settingName, Boolean.parseBoolean(settingValue));
-        } else {
-            try {
-                Utils.updateSettingInt(context, settingName, Integer.parseInt(settingValue));
-            } catch (NumberFormatException e) {
-                log("Invalid integer settingValue: " + settingValue);
+            Boolean parsedBool = Utils.parseStrictBoolean(settingValue);
+            if (parsedBool == null) {
+                log("Invalid boolean settingValue: " + settingValue);
                 return;
             }
+            Utils.updateSettingBool(context, settingName, parsedBool);
+        } else {
+            Integer parsedDelay = Utils.parseValidatedDelaySeconds(settingValue);
+            if (parsedDelay == null) {
+                log("Invalid integer settingValue (expected 0..1800): " + settingValue);
+                return;
+            }
+            Utils.updateSettingInt(context, settingName, parsedDelay);
         }
         if (Utils.isMyServiceRunning(ForceDozeService.class, context)) {
             LocalEvents.send(LocalEvents.ACTION_RELOAD_SETTINGS);

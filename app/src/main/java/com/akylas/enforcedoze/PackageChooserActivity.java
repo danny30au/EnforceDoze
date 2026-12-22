@@ -17,10 +17,14 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 public class PackageChooserActivity extends AppCompatActivity {
 
@@ -41,6 +45,17 @@ public class PackageChooserActivity extends AppCompatActivity {
 
         final PackageManager pm = getPackageManager();
         ListView listView = findViewById(android.R.id.list);
+        ViewCompat.setOnApplyWindowInsetsListener(listView, (v, insets) -> {
+            int topInset = insets.getInsets(WindowInsetsCompat.Type.systemBars()).top;
+            int bottomInset = insets.getInsets(WindowInsetsCompat.Type.systemBars()).bottom;
+            listView.setPadding(
+                    listView.getPaddingLeft(),
+                    topInset,
+                    listView.getPaddingRight(),
+                    bottomInset);
+            listView.setClipToPadding(false);
+            return insets;
+        });
 
         progressDialog = DialogHelper.showProgressDialog(
                 this,
@@ -52,13 +67,17 @@ public class PackageChooserActivity extends AppCompatActivity {
                     Intent main = new Intent(Intent.ACTION_MAIN, null);
                     main.addCategory(Intent.CATEGORY_LAUNCHER);
                     List<ResolveInfo> launchables = pm.queryIntentActivities(main, 0);
+                    Set<String> seenPackages = new HashSet<>(launchables.size());
                     List<AppEntry> entries = new ArrayList<>(launchables.size());
                     for (ResolveInfo info : launchables) {
                         if (info.activityInfo == null || info.activityInfo.applicationInfo == null) {
                             continue;
                         }
-                        String label = info.loadLabel(pm).toString();
                         String pkg = info.activityInfo.applicationInfo.packageName;
+                        if (!seenPackages.add(pkg)) {
+                            continue;
+                        }
+                        String label = info.loadLabel(pm).toString();
                         Drawable icon = info.loadIcon(pm);
                         entries.add(new AppEntry(label, pkg, icon));
                     }
